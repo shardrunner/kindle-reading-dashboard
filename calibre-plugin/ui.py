@@ -216,12 +216,23 @@ class KindleReadingAction(InterfaceAction):
             return 0
         fmts = db.formats(bid)
         fmt = fmts[0].upper() if fmts else "EPUB"
+        seen = set()
         annot_list = []
         for c in clippings:
-            text = c.get("text") or ""
+            text = (c.get("text") or "").strip()
             ctype = c.get("type") or "highlight"
-            added_at = c.get("added_at") or ""
+            # Bookmarks carry no text and are positions only; exclude empty bookmarks
+            if ctype == "bookmark" and not text:
+                continue
+            if not text and ctype != "note":
+                continue
             loc = c.get("location") or (str(c["page"]) if c.get("page") else "")
+            key = (ctype, loc, text)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            added_at = c.get("added_at") or ""
             annot_list.append({
                 "type": "highlight" if ctype != "note" else "note",
                 "highlighted_text": text if ctype != "note" else "",

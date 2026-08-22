@@ -352,14 +352,17 @@ def _to_datetime(t):
         return None
 
 
-def _last_read(azw3f, cc_last_access=None):
+def _last_read(azw3f, read_status="unread", cc_last_access=None):
     for k in ("lpr", "fpr"):
         v = azw3f.get(k)
         if isinstance(v, dict) and v.get("time"):
             dt = _to_datetime(v["time"])
             if dt:
                 return dt
-    return _to_datetime(cc_last_access)
+    # Only fall back to cc_last_access if the book was actually read
+    if read_status == "read":
+        return _to_datetime(cc_last_access)
+    return None
 
 
 def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
@@ -409,7 +412,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         "vocab_count": len(vocab_list) or None,
         "origin": _origin_label(origin_type),
         "status": read_status,
-        "last_read": _last_read(azw3f, cc_last_access),
+        "last_read": _last_read(azw3f, read_status=read_status, cc_last_access=cc_last_access),
         "clippings_list": clippings_list,
         "has_data": has_data,
     }
