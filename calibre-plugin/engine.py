@@ -403,10 +403,6 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
     if read_status == "read" and (pct is None or pct == 0):
         pct = 100.0
 
-    # If book was in reading status but is not on Kindle, mark as abandoned
-    if not on_device and read_status == "reading":
-        read_status = "abandoned"
-
     if pct is not None:
         pct = min(100.0, max(0.0, pct))
 

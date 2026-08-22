@@ -90,32 +90,32 @@ def test_book_from_sidecars_data_mapping():
     assert book["has_data"] is True
 
 
-def test_book_from_sidecars_abandoned_status():
-    # When on_device is False and status was reading (i.e. in progress, not finished), status becomes abandoned
-    book_abandoned = _book_from_sidecars(
-        {}, {}, "Abandoned Book", "Author", "B00ABANDON", "guid-ab",
-        "reading", 0, [], [], percent_finished=45.0, on_device=False
-    )
-    assert book_abandoned["status"] == "abandoned"
-    assert book_abandoned["progress"] == 45
-    assert book_abandoned["has_data"] is True
-    assert book_abandoned["on_device"] is False
-
-    # When on_device is False but status was read, it remains read
-    book_read = _book_from_sidecars(
-        {}, {}, "Finished Book", "Author", "B00FINISHED", "guid-fin",
-        "read", 0, [], [], percent_finished=100.0, on_device=False
-    )
-    assert book_read["status"] == "read"
-    assert book_read["on_device"] is False
-
-    # When on_device is True and status is reading, it remains reading
+def test_book_from_sidecars_direct_status():
+    # _book_from_sidecars maps read_status directly (reading, read, unread)
     book_reading = _book_from_sidecars(
-        {}, {}, "Active Book", "Author", "B00ACTIVE", "guid-act",
+        {}, {}, "Reading Book", "Author", "B00READING", "guid-rd",
         "reading", 0, [], [], percent_finished=45.0, on_device=True
     )
     assert book_reading["status"] == "reading"
+    assert book_reading["progress"] == 45
+    assert book_reading["has_data"] is True
     assert book_reading["on_device"] is True
+
+    # When marked read (or progress >= 93), status is read
+    book_read = _book_from_sidecars(
+        {}, {}, "Finished Book", "Author", "B00FINISHED", "guid-fin",
+        "read", 0, [], [], percent_finished=100.0, on_device=True
+    )
+    assert book_read["status"] == "read"
+    assert book_read["on_device"] is True
+
+    # Direct mapping avoids false positives for cumulative archive/synthetic records
+    book_synthetic = _book_from_sidecars(
+        {}, {}, "Synthetic Book", "Author", "B00SYNTH", "guid-syn",
+        "unread", 0, [], [], percent_finished=None, on_device=False
+    )
+    assert book_synthetic["status"] == "unread"
+    assert book_synthetic["on_device"] is False
 
 
 def test_build_from_ccdb_integration():
