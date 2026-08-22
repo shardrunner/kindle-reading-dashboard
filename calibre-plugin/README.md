@@ -12,7 +12,7 @@ Per book it can fill:
 * **Clippings count** (`#kclippings`)
 * **Vocabulary lookups count** (`#kvocab`)
 * **Book origin / loan type** (`#korigin` — e.g. "Purchased", "Kindle Unlimited", "Sideloaded")
-* **Read status** (`#kreadstatus` — `read`, `reading`, `unread`)
+* **Read status** (`#kreadstatus` — `read`, `reading`, `abandoned`, `unread`)
 * **Last read timestamp** (`#klastread`)
 
 All decoded directly from the device's own databases and KRDS sidecars (`cc.db`, `fmcache.db`, `vocab.db`, `My Clippings.txt`, `.azw3f`/`.azw3r`, `.yjf`/`.yjr`, `.mbs`/`.mbp1`).

@@ -25,6 +25,7 @@
       <option value="on_device">On Kindle</option>
       <option value="archived">Archived / Deleted</option>
       <option value="reading">Reading</option>
+      <option value="abandoned">Abandoned</option>
       <option value="done">Read</option>
       <option value="sidecar">With reading data</option>
     </select>
@@ -77,6 +78,7 @@ function render() {
     if (f === 'on_device' && !b.on_device) return false;
     if (f === 'archived' && b.on_device) return false;
     if (f === 'reading' && b.read_status !== 'reading') return false;
+    if (f === 'abandoned' && b.read_status !== 'abandoned') return false;
     if (f === 'done' && b.read_status !== 'read') return false;
     if (f === 'sidecar' && !b.has_sidecar) return false;
     return true;

@@ -48,6 +48,7 @@ td.author{color:var(--muted)}
 .pill{display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600}
 .pill.done{background:rgba(63,185,80,.15); color:var(--good)}
 .pill.reading{background:rgba(88,166,255,.15); color:var(--accent2)}
+.pill.abandoned{background:rgba(210,153,34,.15); color:var(--warn)}
 .pill.unread{background:rgba(139,148,158,.15); color:var(--muted)}
 .bar{height:6px; background:var(--border); border-radius:4px; overflow:hidden; min-width:60px}
 .bar>i{display:block; height:100%; background:var(--accent)}

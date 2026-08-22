@@ -30,15 +30,16 @@ function readStateLabel(s) {
   if (s === 1) return ['reading', 'Reading'];
   return ['unread', 'Unread'];
 }
-// read_status from build() (fmcache-aware): 'read' | 'reading' | 'unread'
+// read_status from build() (fmcache-aware): 'read' | 'reading' | 'abandoned' | 'unread'
 function readStatusLabel(b) {
   const st = b.read_status || (b.readState === 2 ? 'read' : b.readState === 1 ? 'reading' : 'unread');
   if (st === 'read') return ['done', b.fm_read_state === 'READ' ? 'Read (manual)' : 'Read'];
   if (st === 'reading') return ['reading', 'Reading'];
+  if (st === 'abandoned') return ['abandoned', 'Abandoned'];
   return ['unread', 'Unread'];
 }
 function readRank(b) {
-  const st = b.read_status; return st === 'read' ? 2 : st === 'reading' ? 1 : 0;
+  const st = b.read_status; return st === 'read' ? 3 : st === 'reading' ? 2 : st === 'abandoned' ? 1 : 0;
 }
 function qparam(k) {
   return new URLSearchParams(location.search).get(k);

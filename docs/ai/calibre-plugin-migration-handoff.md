@@ -17,7 +17,7 @@ The Calibre plugin operates in dedicated **SSH (usbnet / Wi-Fi)** mode to pull c
 7. **Progress & Furthest Page** (`#kprogress`, `#kpage`) — Percentage completed and formatted page fraction.
 8. **Words Read & Book Words** (`#kwords`, `#kbookwords`) — Timed words read and total book word counts.
 9. **Active Sidecar Annotations Count** (`#kannots`) — Count of active highlights/notes in `.azw3r`/`.yjr`.
-10. **Read Status** (`#kreadstatus`) — Consolidated `read`, `reading`, `unread` incorporating `fmcache.db`.
+10. **Read Status** (`#kreadstatus`) — Consolidated `read`, `reading`, `abandoned`, `unread` incorporating `fmcache.db` and on-device presence.
 11. **Last Read Date** (`#klastread`) — Aware UTC timestamp from `lpr`/`fpr`/`p_lastAccess`.
 12. **Native Calibre Annotation Database Sync** (`db.set_annotations_for_book`) — Directly imports quotes, notes, and Kindle positions into Calibre's native annotations table.
 13. **Non-Destructive Clippings & Vocab Synthesis** — Books removed from the Kindle's `cc.db` that still have entries in `My Clippings.txt` or `vocab.db` are synthesized and matched against the Calibre library, preserving all highlights and lookup counts.

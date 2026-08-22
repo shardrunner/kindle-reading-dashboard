@@ -86,7 +86,7 @@ Each object in the `books` array contains:
 ### Reading Status & Reading State
 * `percentFinished` *(float | null)*: Percent complete (0–100) from `cc.db`.
 * `readState` *(int | null)*: Legacy state from `cc.db` (`0`=unread, `1`=reading, `2`=read).
-* `read_status` *(string)*: Consolidated read state (`read`, `reading`, `unread`), incorporating modern `fmcache` overrides.
+* `read_status` *(string)*: Consolidated read state (`read`, `reading`, `abandoned`, `unread`), incorporating modern `fmcache` overrides and device presence.
 * `fm_read_state` *(string | null)*: Modern Mark as Read value (`READ`, `UNREAD`, or `null`).
 * `lastAccess` *(int | null)*: Last accessed epoch seconds from `cc.db`.
 

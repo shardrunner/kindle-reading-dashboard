@@ -300,6 +300,8 @@ class KindleReadingAction(InterfaceAction):
         changes = {lookup: {} for lookup in colmap}
         matched = 0
         annots_synced = 0
+        matched_bids = set()
+        on_device_bids = set()
 
         for b in books:
             bid = None
@@ -314,6 +316,10 @@ class KindleReadingAction(InterfaceAction):
             if restrict_ids is not None and bid not in restrict_ids:
                 continue
             matched += 1
+            matched_bids.add(bid)
+            if b.get("on_device"):
+                on_device_bids.add(bid)
+
             for lookup, field in colmap.items():
                 val = b.get(field)
                 if val is not None:
@@ -324,6 +330,30 @@ class KindleReadingAction(InterfaceAction):
 
             if sync_annots and b.get("clippings_list"):
                 annots_synced += self._sync_annotations_for_book(db, bid, b["clippings_list"])
+
+        # Check for status column: if a book in Calibre is 'reading' (or not finished)
+        # but is not on the Kindle, transition it to 'abandoned'
+        status_col = None
+        for lookup, field in colmap.items():
+            if field == "status":
+                status_col = lookup
+                break
+
+        if status_col:
+            candidate_bids = restrict_ids if restrict_ids is not None else db.all_book_ids()
+            for bid in candidate_bids:
+                if bid in on_device_bids:
+                    continue
+                current_in_changes = changes[status_col].get(bid)
+                if current_in_changes == "reading":
+                    changes[status_col][bid] = "abandoned"
+                elif current_in_changes is None:
+                    existing_status = db.field_for(status_col, bid)
+                    if isinstance(existing_status, str) and existing_status.strip().lower() == "reading":
+                        changes[status_col][bid] = "abandoned"
+                        if bid not in matched_bids:
+                            matched += 1
+                            matched_bids.add(bid)
 
         updated = 0
         changed_ids = set()

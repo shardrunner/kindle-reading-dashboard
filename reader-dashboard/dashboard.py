@@ -782,6 +782,9 @@ def build():
         b_copy = dict(b)
         b_copy["on_device"] = False
 
+        if b_copy.get("read_status") == "reading":
+            b_copy["read_status"] = "abandoned"
+
         if nt:
             new_clips = clippings_data["by_title"].get(nt, [])
             if new_clips:

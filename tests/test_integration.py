@@ -420,3 +420,99 @@ def test_dashboard_is_archived_vs_on_device_schema(monkeypatch):
         assert synth_book["isArchived"] is None
 
 
+def test_dashboard_build_abandoned_status_for_deleted_reading_books(monkeypatch):
+    """Test that books in reading state become abandoned when deleted from device."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rd_dir = os.path.join(repo_root, "reader-dashboard")
+        if rd_dir not in sys.path:
+            sys.path.insert(0, rd_dir)
+        import dashboard
+
+        web_dir = os.path.join(tmpdir, "web")
+        db_path = os.path.join(tmpdir, "cc.db")
+        clippings_path = os.path.join(tmpdir, "My Clippings.txt")
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        fmcache_path = os.path.join(tmpdir, "fmcache.db")
+
+        monkeypatch.setattr(dashboard, "CACHE", tmpdir)
+        monkeypatch.setattr(dashboard, "DB_PATH", db_path)
+        monkeypatch.setattr(dashboard, "FMCACHE_PATH", fmcache_path)
+        monkeypatch.setattr(dashboard, "VOCAB_PATH", vocab_path)
+        monkeypatch.setattr(dashboard, "CLIPPINGS_PATH", clippings_path)
+        monkeypatch.setattr(dashboard, "THUMBNAILS_CACHE", os.path.join(tmpdir, "thumbnails"))
+        monkeypatch.setattr(dashboard, "WEB", web_dir)
+
+        # 1. Initial build: Book 1 is read (100%), Book 2 is reading (50%)
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("CREATE TABLE Series (d_seriesId TEXT, d_itemCdeKey TEXT, d_itemPosition REAL, d_itemPositionLabel TEXT, d_itemType TEXT)")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Finished.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w1', 'guid-1', 'application/x-mobipocket-ebook',
+            'Finished Book', 'Author 1', '[{"name":{"display":"Author 1"}}]',
+            'B00FIN', 'EBOK', 'Pub1', 'en', 100.0, 2, 0
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-2', 'Entry:Item', '/mnt/us/documents/Unfinished.azw3',
+            1600005000, 1599005000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w2', 'guid-2', 'application/x-mobipocket-ebook',
+            'Unfinished Book', 'Author 2', '[{"name":{"display":"Author 2"}}]',
+            'B00UNFIN', 'EBOK', 'Pub2', 'en', 50.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        dashboard.build()
+
+        # 2. Both books are deleted from cc.db (no longer on device)
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("DELETE FROM Entries")
+        con.commit()
+        con.close()
+
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d = json.load(f)
+
+        books_by_title = {b["title"]: b for b in d["books"]}
+        assert books_by_title["Finished Book"]["read_status"] == "read"
+        assert books_by_title["Finished Book"]["on_device"] is False
+
+        assert books_by_title["Unfinished Book"]["read_status"] == "abandoned"
+        assert books_by_title["Unfinished Book"]["on_device"] is False
+
+
+

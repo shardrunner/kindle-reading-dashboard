@@ -375,7 +375,8 @@ def _last_read(azw3f, read_status="unread", cc_last_access=None):
 
 def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
                         origin_type, vocab_list, clippings_list,
-                        percent_finished=None, cc_last_access=None):
+                        percent_finished=None, cc_last_access=None,
+                        on_device=True):
     stats = compute_timer_stats(azw3f.get("timer.model"), azw3f.get("book.info.store"))
     pos = _furthest_position(azw3f)
     pg = _page_of(azw3r, pos)
@@ -402,6 +403,10 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
     if read_status == "read" and (pct is None or pct == 0):
         pct = 100.0
 
+    # If book was in reading status but is not on Kindle, mark as abandoned
+    if not on_device and read_status == "reading":
+        read_status = "abandoned"
+
     if pct is not None:
         pct = min(100.0, max(0.0, pct))
 
@@ -411,7 +416,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         azw3f.get("timer.model")
         or clippings_list
         or vocab_list
-        or read_status in ("read", "reading")
+        or read_status in ("read", "reading", "abandoned")
         or (percent_finished is not None and percent_finished > 0)
         or (pct is not None and pct > 0)
         or _annotations_count(azw3r)
@@ -440,7 +445,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         "last_read": _last_read(azw3f, read_status=read_status, cc_last_access=cc_last_access),
         "clippings_list": clippings_list,
         "has_data": has_data,
-        "on_device": True,
+        "on_device": on_device,
     }
 
 

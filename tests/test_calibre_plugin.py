@@ -90,6 +90,34 @@ def test_book_from_sidecars_data_mapping():
     assert book["has_data"] is True
 
 
+def test_book_from_sidecars_abandoned_status():
+    # When on_device is False and status was reading (i.e. in progress, not finished), status becomes abandoned
+    book_abandoned = _book_from_sidecars(
+        {}, {}, "Abandoned Book", "Author", "B00ABANDON", "guid-ab",
+        "reading", 0, [], [], percent_finished=45.0, on_device=False
+    )
+    assert book_abandoned["status"] == "abandoned"
+    assert book_abandoned["progress"] == 45
+    assert book_abandoned["has_data"] is True
+    assert book_abandoned["on_device"] is False
+
+    # When on_device is False but status was read, it remains read
+    book_read = _book_from_sidecars(
+        {}, {}, "Finished Book", "Author", "B00FINISHED", "guid-fin",
+        "read", 0, [], [], percent_finished=100.0, on_device=False
+    )
+    assert book_read["status"] == "read"
+    assert book_read["on_device"] is False
+
+    # When on_device is True and status is reading, it remains reading
+    book_reading = _book_from_sidecars(
+        {}, {}, "Active Book", "Author", "B00ACTIVE", "guid-act",
+        "reading", 0, [], [], percent_finished=45.0, on_device=True
+    )
+    assert book_reading["status"] == "reading"
+    assert book_reading["on_device"] is True
+
+
 def test_build_from_ccdb_integration():
     with tempfile.TemporaryDirectory() as tmpdir:
         # 1. cc.db
@@ -372,3 +400,108 @@ print('Verified KindleReadingAction loaded successfully')
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, env=clean_env)
         assert res.returncode == 0, f"calibre-debug failed: {res.stderr}\n{res.stdout}"
+
+
+def test_write_columns_abandoned_status(monkeypatch):
+    from unittest.mock import MagicMock
+    mock_calibre = MagicMock()
+    mock_calibre.__path__ = []
+    mock_calibre_gui2 = MagicMock()
+    mock_calibre_gui2.__path__ = []
+    mock_calibre_gui2_actions = MagicMock()
+    mock_calibre_gui2_actions.InterfaceAction = type("InterfaceAction", (), {})
+    mock_calibre_gui2_threaded = MagicMock()
+    mock_calibre_utils = MagicMock()
+    mock_calibre_utils.__path__ = []
+    mock_calibre_utils_config = MagicMock()
+    mock_qt = MagicMock()
+    mock_qt.__path__ = []
+
+    del mock_calibre_gui2.get_icons
+
+    monkeypatch.setitem(sys.modules, "calibre", mock_calibre)
+    monkeypatch.setitem(sys.modules, "calibre.gui2", mock_calibre_gui2)
+    monkeypatch.setitem(sys.modules, "calibre.gui2.actions", mock_calibre_gui2_actions)
+    monkeypatch.setitem(sys.modules, "calibre.gui2.threaded_jobs", mock_calibre_gui2_threaded)
+    monkeypatch.setitem(sys.modules, "calibre.utils", mock_calibre_utils)
+    monkeypatch.setitem(sys.modules, "calibre.utils.config", mock_calibre_utils_config)
+    monkeypatch.setitem(sys.modules, "qt", mock_qt)
+    monkeypatch.setitem(sys.modules, "qt.core", mock_qt)
+
+    if "ui" in sys.modules:
+        del sys.modules["ui"]
+    import ui
+
+    # Setup mock Calibre DB
+    # Book 1: on Kindle, reading
+    # Book 2: in Calibre (status='reading'), NOT on Kindle -> should become 'abandoned'
+    # Book 3: in Calibre (status='read'), NOT on Kindle -> should stay 'read'
+    # Book 4: in Calibre (status='unread'), NOT on Kindle -> should stay 'unread'
+    # Book 5: in Calibre (status='abandoned'), on Kindle with reading -> should become 'reading'
+    written_fields = {}
+
+    class MockDB:
+        def __init__(self):
+            self.field_metadata = MagicMock()
+            self.field_metadata.custom_field_keys.return_value = ["#kreadstatus", "#kprogress"]
+            self.books = {
+                1: {"identifiers": {"amazon": "B00ONKINDLE"}, "title": "Active Reading Book", "#kreadstatus": "reading", "#kprogress": 50},
+                2: {"identifiers": {"amazon": "B00DELETED1"}, "title": "Removed Unfinished Book", "#kreadstatus": "reading", "#kprogress": 30},
+                3: {"identifiers": {"amazon": "B00FINISHED"}, "title": "Finished Book", "#kreadstatus": "read", "#kprogress": 100},
+                4: {"identifiers": {"amazon": "B00UNREAD"}, "title": "Unread Book", "#kreadstatus": "unread", "#kprogress": 0},
+                5: {"identifiers": {"amazon": "B00RESUMED"}, "title": "Resumed Book", "#kreadstatus": "abandoned", "#kprogress": 20},
+            }
+
+        def all_book_ids(self):
+            return list(self.books.keys())
+
+        def field_for(self, name, bid):
+            return self.books[bid].get(name)
+
+        def set_field(self, lookup, mp):
+            written_fields[lookup] = dict(mp)
+            for bid, val in mp.items():
+                self.books[bid][lookup] = val
+
+    mock_db = MockDB()
+    action = ui.KindleReadingAction()
+    action.gui = MagicMock()
+    action.gui.current_db.new_api = mock_db
+
+    # Synced books from Kindle
+    books_from_kindle = [
+        {
+            "asin": "B00ONKINDLE",
+            "title": "Active Reading Book",
+            "norm_title": "activereadingbook",
+            "status": "reading",
+            "progress": 50,
+            "on_device": True,
+            "has_data": True,
+        },
+        {
+            "asin": "B00RESUMED",
+            "title": "Resumed Book",
+            "norm_title": "resumedbook",
+            "status": "reading",
+            "progress": 25,
+            "on_device": True,
+            "has_data": True,
+        }
+    ]
+
+    matched, updated, _ = action._write_columns(books_from_kindle)
+
+    # Verify changes
+    status_changes = written_fields.get("#kreadstatus", {})
+    # Book 1 (on Kindle, reading) -> 'reading'
+    assert status_changes.get(1) == "reading"
+    # Book 2 (was 'reading' in Calibre, not on Kindle) -> 'abandoned'
+    assert status_changes.get(2) == "abandoned"
+    # Book 3 (was 'read' in Calibre, not on Kindle) -> unchanged (not in changes)
+    assert 3 not in status_changes
+    # Book 4 (was 'unread' in Calibre, not on Kindle) -> unchanged (not in changes)
+    assert 4 not in status_changes
+    # Book 5 (was 'abandoned', now on Kindle and reading) -> 'reading'
+    assert status_changes.get(5) == "reading"
+
