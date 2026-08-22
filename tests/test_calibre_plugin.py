@@ -170,10 +170,24 @@ def test_build_from_ccdb_integration():
         assert b["title"] == "Test Book"
         assert b["asin"] == "B00TEST1"
         assert b["status"] == "read"
+        assert b["progress"] == 75
         assert b["origin"] == "Kindle Unlimited"
         assert b["vocab_count"] == 1
         assert b["clippings"] == 1
         assert len(b["clippings_list"]) == 1
+        assert b["has_data"] is True
+
+
+def test_book_marked_read_without_stats():
+    # Book with no sidecars, no clippings, no vocab, but marked as read
+    book = _book_from_sidecars(
+        {}, {}, "Clean Book", "Author", "B00CLEAN", "guid-clean",
+        "read", 0, [], [], percent_finished=None
+    )
+    assert book["status"] == "read"
+    assert book["progress"] == 100
+    assert book["has_data"] is True
+    assert book["hours"] is None
 
 
 def test_build_plugin_zip():

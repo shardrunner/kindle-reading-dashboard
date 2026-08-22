@@ -364,15 +364,30 @@ def _last_read(azw3f, cc_last_access=None):
 
 def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
                         origin_type, vocab_list, clippings_list,
-                        cc_last_access=None):
+                        percent_finished=None, cc_last_access=None):
     stats = compute_timer_stats(azw3f.get("timer.model"), azw3f.get("book.info.store"))
     pos = _furthest_position(azw3f)
     pg = _page_of(azw3r, pos)
     tot = _total_pages(azw3r)
     page_str = ("%d/%d" % (pg, tot)) if (pg is not None and tot) else (
         str(pg) if pg is not None else None)
-    pct = stats.get("percent_read")
+
+    # Progress: prefer cc.db p_percentFinished (the true current position %),
+    # falling back to timer.model percent_read
+    pct = percent_finished if percent_finished is not None else stats.get("percent_read")
+    if read_status == "read" and (pct is None or pct == 0):
+        pct = 100.0
+
     wpm_sd = stats.get("wpm_std_dev")
+
+    has_data = bool(
+        azw3f.get("timer.model")
+        or azw3r
+        or clippings_list
+        or vocab_list
+        or read_status in ("read", "reading")
+        or (percent_finished is not None and percent_finished > 0)
+    )
 
     return {
         "title": title,
@@ -396,7 +411,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         "status": read_status,
         "last_read": _last_read(azw3f, cc_last_access),
         "clippings_list": clippings_list,
-        "has_data": bool(azw3f.get("timer.model") or azw3r or clippings_list or vocab_list),
+        "has_data": has_data,
     }
 
 
@@ -447,11 +462,12 @@ def build_from_ccdb(cache):
 
         fm_rs = fm["read_state"].get(cde)
         rstate = r.get("p_readState")
-        if fm_rs == "READ" or rstate == 2:
+        pct_finished = r.get("p_percentFinished")
+        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 99.0):
             status = "read"
         elif fm_rs == "UNREAD":
             status = "unread"
-        elif rstate == 1:
+        elif rstate == 1 or (pct_finished is not None and pct_finished > 0.0):
             status = "reading"
         else:
             status = "unread"
@@ -462,6 +478,7 @@ def build_from_ccdb(cache):
             cde, guid, status,
             r.get("p_originType"),
             book_vocab, book_clippings,
+            percent_finished=pct_finished,
             cc_last_access=r.get("p_lastAccess")))
 
     con.close()
