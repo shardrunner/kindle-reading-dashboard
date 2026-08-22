@@ -56,75 +56,143 @@ function timelineBlock(b){
   return `<section class="block"><h2>Reading timeline</h2><ul class="timeline">${items}</ul></section>`;
 }
 
-function annotBlock(b){
-  if(!b.annotations.length) return '';
+function annotAndClippingsBlock(b){
+  const annots = b.annotations || [], clips = b.clippings || [];
+  if(!annots.length && !clips.length) return '';
   const label = t => ({highlight:'Highlight',note:'Note',bookmark:'Bookmark',underline:'Underline'}[t]||t);
-  const rows = b.annotations.map(a=>{
-     const pg = pageOf(b, a.startPosition), t = totalPages(b);
-     const pgs = pg!=null ? ` · <b>p. ${pg}${t?'/'+t:''}</b>` : '';
-     const quote = a.text ? `<div class="hl-text" dir="auto">${esc(a.text)}</div>` : '';
-     const note  = a.note ? `<div class="hl-note" dir="auto">📝 ${esc(a.note)}</div>` : '';
-     return `<div class="annot">${quote}${note}
-     <div class="hl-meta"><b>${label(a.type)}</b> · pos ${esc(a.startPosition)}–${esc(a.endPosition)}${pgs} · ${fmtDate(a.creationTime)}</div>
-     </div>`;}).join('');
-  return `<section class="block"><h2>Highlights &amp; notes (${b.annotations.length})</h2>${rows}</section>`;
+
+  let html = '';
+
+  // Sidecar annotations
+  if(annots.length){
+    const rows = annots.map(a=>{
+      const pg = pageOf(b, a.startPosition), t = totalPages(b);
+      const pgs = pg!=null ? ` · <b>p. ${pg}${t?'/'+t:''}</b>` : '';
+      const quote = a.text ? `<div class="hl-text" dir="auto">${esc(a.text)}</div>` : '';
+      const note  = a.note ? `<div class="hl-note" dir="auto">📝 ${esc(a.note)}</div>` : '';
+      return `<div class="annot">${quote}${note}
+      <div class="hl-meta"><span class="source-tag">Live Sidecar</span><b>${label(a.type)}</b> · pos ${esc(a.startPosition)}–${esc(a.endPosition)}${pgs} · ${fmtDate(a.creationTime)}</div>
+      </div>`;
+    }).join('');
+    html += `<div><h3 style="font-size:14px;color:var(--muted);margin:10px 0 8px">Sidecar Annotations (${annots.length})</h3>${rows}</div>`;
+  }
+
+  // Clippings from My Clippings.txt
+  if(clips.length){
+    const rows = clips.map(c=>{
+      const quote = c.text ? `<div class="hl-text" dir="auto">${esc(c.text)}</div>` : '';
+      const pg = c.page ? ` · <b>p. ${c.page}</b>` : '';
+      const loc = c.location ? ` · loc ${esc(c.location)}` : '';
+      return `<div class="annot">${quote}
+      <div class="hl-meta"><span class="source-tag">My Clippings.txt</span><b>${label(c.type)}</b>${pg}${loc} · ${esc(c.added_at||'')}</div>
+      </div>`;
+    }).join('');
+    html += `<div><h3 style="font-size:14px;color:var(--muted);margin:14px 0 8px">My Clippings Log (${clips.length})</h3>${rows}</div>`;
+  }
+
+  return `<section class="block"><h2>Highlights, Notes &amp; Clippings <span class="section-badge">${annots.length + clips.length} entries</span></h2>${html}</section>`;
 }
 
-function fontBlock(r){
-  const fp = r['font.prefs'] || (r['reader.state.preferences']||{}).fontPreferences;
-  if(!fp) return '';
-  return `<section class="block"><h2>Display settings</h2><dl class="kv">${kvRows(fp,{
-    typeface:'Typeface', size:'Size', lineSp:'Line spacing', align:'Alignment', bold:'Bold',
-    insetTop:'Margin top', insetBottom:'Margin bottom', insetLeft:'Margin left', insetRight:'Margin right',
-    readingPresetSelected:'Preset'
-  })}</dl></section>`;
+function vocabBlock(b){
+  const vocab = b.vocabulary || [];
+  if(!vocab.length) return '';
+  const rows = vocab.map(v=>{
+    const usage = v.usage ? `<div class="vocab-usage" dir="auto">"${esc(v.usage)}"</div>` : '';
+    return `<div class="vocab-item">
+      <div class="vocab-head">
+        <div><span class="vocab-word">${esc(v.word_key ? v.word_key.replace(/^en:/,'') : v.id)}</span></div>
+        <div class="hl-meta">${fmtDate(v.timestamp)}</div>
+      </div>
+      ${usage}
+    </div>`;
+  }).join('');
+  return `<section class="block"><h2>Vocabulary Builder Lookups <span class="section-badge">${vocab.length} words</span></h2>${rows}</section>`;
 }
 
-function deviceSessionsBlock(b){
-  const ds = b.device_sessions||[];
-  if(!ds.length) return '';
-  const rows = ds.map((x,i)=>`<li><span>Session ${i+1}${x.complete?' ✓':''}</span>
-     <span class="num">${x.minutes!=null?fmtMinutes(x.minutes):'—'} · loc ${esc(x.startLoc)}→${esc(x.endLoc)} · ${fmtDate(x.start)}</span></li>`).join('');
-  return `<section class="block"><h2>Reading sessions (device · fmcache)</h2>
-    <ul class="timeline">${rows}</ul>
-    <div class="sub" style="margin-top:8px">Local metrics queue — recent sessions only, not full history.</div></section>`;
+function xrayBlock(b){
+  const x = b.xray;
+  if(!x || (!x.characters?.length && !x.topics?.length)) return '';
+  let html = '';
+  if(x.characters && x.characters.length){
+    const chars = x.characters.map(c=>`
+      <div class="xray-card">
+        <div class="xray-name">${esc(c.name)} <span class="section-badge">${c.count ? c.count+' mentions' : (c.occurrences?.length ? c.occurrences.length+' mentions' : '')}</span></div>
+        ${c.description ? `<div class="xray-desc">${esc(c.description)}</div>` : ''}
+      </div>
+    `).join('');
+    html += `<h3 style="font-size:14px;color:var(--muted);margin:10px 0 8px">Characters &amp; People (${x.characters.length})</h3><div class="xray-grid">${chars}</div>`;
+  }
+  if(x.topics && x.topics.length){
+    const topics = x.topics.map(t=>`
+      <div class="xray-card">
+        <div class="xray-name">${esc(t.name)}</div>
+        ${t.description ? `<div class="xray-desc">${esc(t.description)}</div>` : ''}
+      </div>
+    `).join('');
+    html += `<h3 style="font-size:14px;color:var(--muted);margin:14px 0 8px">Terms &amp; Topics (${x.topics.length})</h3><div class="xray-grid">${topics}</div>`;
+  }
+  return `<section class="block"><h2>X-Ray Details</h2>${html}</section>`;
 }
-function readStateBlock(b){
-  if(!b.fm_read_state) return '';
-  return `<section class="block"><h2>Read status (new app)</h2><dl class="kv">
-    <dt>read_state</dt><dd>${esc(b.fm_read_state)} ${b.fm_read_state==='READ'?'(marked manually)':''}</dd>
-    <dt>Source</dt><dd>fmcache · mar_content_readstate_update_success</dd>
-    <dt>cc.db p_readState</dt><dd>${b.readState==null?'null':b.readState} (legacy system — not updated by the new mark)</dd>
+
+function popularHighlightsBlock(b){
+  const phl = b.popular_highlights || [];
+  if(!phl.length) return '';
+  const rows = phl.map(p=>`
+    <div class="phl-item">
+      <div class="hl-meta"><b>${p.highlight_count || p.count || '—'}</b> readers highlighted this span · pos ${p.start}–${p.end}</div>
+    </div>
+  `).join('');
+  return `<section class="block"><h2>Popular Community Highlights (${phl.length})</h2>${rows}</section>`;
+}
+
+function endActionsBlock(b){
+  const ea = b.end_actions;
+  if(!ea || (!ea.goodreads && !ea.rating && !ea.recommendations)) return '';
+  const gr = ea.goodreads || {};
+  return `<section class="block"><h2>End Actions &amp; Ratings</h2><dl class="kv">
+    ${gr.rating ? `<dt>Goodreads rating</dt><dd>⭐ ${gr.rating} / 5 (${fmtNum(gr.ratings_count||0)} ratings)</dd>` : ''}
+    ${ea.author_info?.bio ? `<dt>Author bio</dt><dd>${esc(ea.author_info.bio)}</dd>` : ''}
   </dl></section>`;
 }
-function rawDump(label,obj){
-  if(!obj || !Object.keys(obj).length) return '';
-  return `<details><summary>${label} — raw JSON</summary><pre class="raw">${esc(JSON.stringify(obj,null,2))}</pre></details>`;
+
+function telemetryBlock(b){
+  const tel = b.telemetry || {}, opens = tel.open_events || [], closes = tel.close_events || [], comps = tel.completion_events || [];
+  if(!opens.length && !closes.length && !comps.length) return '';
+  let items = '';
+  comps.forEach(c => items += `<li><span>🎉 Finished book (end actions)</span><span class="num">${fmtDate(c.time)}</span></li>`);
+  closes.forEach(c => items += `<li><span>📕 Closed book</span><span class="num">${c.duration_ms ? fmtMinutes(c.duration_ms/60000) : ''} · pos ${esc(c.position||'—')} · ${fmtDate(c.time)}</span></li>`);
+  opens.forEach(o => items += `<li><span>📖 Opened book</span><span class="num">pos ${esc(o.position||'—')} · ${fmtDate(o.time)}</span></li>`);
+  return `<section class="block"><h2>App Telemetry Events (fmcache)</h2><ul class="timeline">${items}</ul></section>`;
 }
 
 function render(b){
   const s = b.stats||{}, f = b.azw3f||{}, r = b.azw3r||{}, tm = f['timer.model'];
   const [cls,lbl] = readStatusLabel(b), p = pct(b);
+  const totalAnnotsCount = (b.annotations?.length || 0) + (b.clippings?.length || 0);
   const app = document.getElementById('app');
   app.innerHTML = `
     <a class="back" href="index.html">← Back to library</a>
     <div class="bookhead">
-      <div>
+      ${b.thumbnail ? `<img class="cover-img" src="${esc(b.thumbnail)}" alt="Cover">` : ''}
+      <div class="bookhead-info">
         <h1>${esc(b.title)}</h1>
         <div class="sub">${esc(b.author)||''} ${b.series?'· Series: '+esc(b.series.name||b.series.label):''}
-          · <span class="pill ${cls}">${lbl}</span></div>
+          · <span class="pill ${cls}">${lbl}</span>
+          ${b.publicationDate ? ` · Published: ${esc(b.publicationDate)}` : ''}
+        </div>
       </div>
     </div>
 
     <div class="cards">
       ${card(fmtMinutes(s.minutes), 'Reading time')}
-      ${card(s.wpm_reading||s.wpm_overall||'—', 'Net pace (WPM)')}
+      ${card(s.wpm_reading||s.wpm_overall||'—', s.wpm_std_dev ? `Net pace (±${Math.round(s.wpm_std_dev)})` : 'Net pace (WPM)')}
       ${card(p+'%', 'Complete')}
       ${(()=>{const t=totalPages(b),cur=f.lpr?pageOf(b,f.lpr.position):null;
             return t?card(cur!=null?`${cur}/${t}`:t, cur!=null?'Current page':'Pages'):'';})()}
       ${card(s.words_read?fmtNum(s.words_read):'—', 'Words read')}
       ${card(s.book_words?fmtNum(s.book_words):'—', 'Words in book')}
-      ${card(b.annotations.length, 'Annotations')}
+      ${card(totalAnnotsCount, 'Highlights &amp; Notes')}
+      ${b.vocabulary?.length ? card(b.vocabulary.length, 'Vocab lookups') : ''}
     </div>
 
     ${tm?`<section class="block"><h2>Reading data (timer.model)</h2><dl class="kv">
@@ -132,23 +200,32 @@ function render(b){
       <dt>Words read</dt><dd>${fmtNum(tm.totalWords)}</dd>
       <dt>Percent of book</dt><dd>${(tm.totalPercent*100).toFixed(1)}%</dd>
       <dt>WPM overall</dt><dd>${s.wpm_overall} (incl. breaks)</dd>
-      <dt>WPM net</dt><dd>${s.wpm_reading}</dd>
+      <dt>WPM net</dt><dd>${s.wpm_reading} ${s.wpm_std_dev ? `(std dev: ±${s.wpm_std_dev} WPM)` : ''}</dd>
+      ${s.outliers_count ? `<dt>Outlier samples</dt><dd>${s.outliers_count} discarded</dd>` : ''}
     </dl></section>`:'<section class="block"><h2>Reading data</h2><div class="muted">No sidecar with reading data for this book.</div></section>'}
 
     ${tm?speedBlock(tm):''}
     ${timelineBlock(b)}
     ${deviceSessionsBlock(b)}
+    ${telemetryBlock(b)}
     ${readStateBlock(b)}
-    ${annotBlock(b)}
+    ${annotAndClippingsBlock(b)}
+    ${vocabBlock(b)}
+    ${xrayBlock(b)}
+    ${popularHighlightsBlock(b)}
+    ${endActionsBlock(b)}
     ${fontBlock(r)}
 
     <section class="block"><h2>Library metadata (cc.db)</h2><dl class="kv">${kvRows(b.cc_raw,{
       p_cdeKey:'CDE Key', p_cdeType:'Type', p_publisher:'Publisher', p_languages_0:'Language',
       p_publicationDate:'Published', p_percentFinished:'% (cc.db)',
       p_lastAccessedPosition:'Last position', p_contentSize:'Content size',
+      p_diskUsage:'Disk usage', p_isDRMProtected:'DRM protected',
       p_location:'File path', p_uuid:'UUID'
     })}
+      ${b.dictionary_override ? `<dt>Dictionary override</dt><dd>${esc(b.dictionary_override)}</dd>` : ''}
       <dt>Last access</dt><dd>${fmtDate(b.lastAccess)}</dd>
+      ${b.addedDate ? `<dt>Added to Kindle</dt><dd>${fmtDate(b.addedDate)}</dd>` : ''}
     </dl></section>
 
     <section class="block"><h2>Raw data</h2>
@@ -156,6 +233,9 @@ function render(b){
       ${rawDump('azw3r (annotations/display)', r)}
       ${rawDump('cc.db (all fields)', b.cc_raw)}
       ${rawDump('fmcache.db (new DB — status/sessions/events)', b.fmcache_raw)}
+      ${rawDump('Vocabulary lookups', b.vocabulary)}
+      ${rawDump('Clippings (My Clippings.txt)', b.clippings)}
+      ${rawDump('X-Ray metadata', b.xray)}
     </section>
   `;
   document.title = b.title;

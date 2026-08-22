@@ -114,7 +114,9 @@ function renderTotals(t) {
     <div class="stat"><div class="n">${fmtNum(t.words)}</div><div class="l">Words read</div></div>
     <div class="stat"><div class="n">${t.avg_wpm}</div><div class="l">Avg pace (WPM)</div></div>
     <div class="stat"><div class="n">${t.read != null ? t.read : '—'}</div><div class="l">Read</div></div>
-    <div class="stat"><div class="n">${t.annotations}</div><div class="l">Annotations</div></div>`;
+    <div class="stat"><div class="n">${t.annotations}</div><div class="l">Annotations</div></div>
+    ${t.clippings_count ? `<div class="stat"><div class="n">${t.clippings_count}</div><div class="l">Clippings</div></div>` : ''}
+    ${t.vocabulary_words ? `<div class="stat"><div class="n">${t.vocabulary_words}</div><div class="l">Vocab words</div></div>` : ''}`;
 }
 
 document.querySelectorAll('th[data-k]').forEach(th => th.onclick = () => {
