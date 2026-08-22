@@ -149,6 +149,55 @@ Die meisten Menschen wollen nicht schwimmen, bevor sie es können.
     assert c2["location"] == "210-212"
 
 
+def test_merge_clippings_text():
+    from kindle_reading_dashboard.clippings import merge_clippings_text, merge_clippings_bytes
+
+    existing = """1984 (George Orwell)
+- Your Highlight on page 42 | location 530-532 | Added on Thursday, May 14, 2020 6:22:15 PM
+
+War is peace.
+==========
+Der Steppenwolf (Hermann Hesse)
+- Ihre Markierung auf Seite 15 | Position 210-212 | Hinzugefügt am Sonntag, 10. Mai 2020 15:30:00
+
+Quote 1.
+==========
+"""
+
+    incoming_pruned_and_new = """Der Steppenwolf (Hermann Hesse)
+- Ihre Markierung auf Seite 15 | Position 210-212 | Hinzugefügt am Sonntag, 10. Mai 2020 15:30:00
+
+Quote 1.
+==========
+Brave New World (Aldous Huxley)
+- Your Highlight on page 10 | location 100 | Added on Friday, May 15, 2020 1:00:00 PM
+
+Community, Identity, Stability.
+==========
+"""
+
+    merged = merge_clippings_text(existing, incoming_pruned_and_new)
+    data = parse_clippings(merged)
+    assert data["stats"]["total_clippings"] == 3
+    titles = [c["title"] for c in data["clippings"]]
+    assert titles == ["1984", "Der Steppenwolf", "Brave New World"]
+
+    # Test merge with empty existing
+    merged_empty_existing = merge_clippings_text("", incoming_pruned_and_new)
+    assert parse_clippings(merged_empty_existing)["stats"]["total_clippings"] == 2
+
+    # Test merge with empty incoming
+    merged_empty_incoming = merge_clippings_text(existing, "")
+    assert parse_clippings(merged_empty_incoming)["stats"]["total_clippings"] == 2
+
+    # Test merge_clippings_bytes
+    existing_bytes = ("\ufeff" + existing).encode("utf-8")
+    incoming_bytes = incoming_pruned_and_new.encode("utf-8")
+    merged_b = merge_clippings_bytes(existing_bytes, incoming_bytes)
+    assert isinstance(merged_b, bytes)
+    assert parse_clippings(merged_b.decode("utf-8-sig"))["stats"]["total_clippings"] == 3
+
+
 def test_timer_stats():
     tm = {
         "version": 1,

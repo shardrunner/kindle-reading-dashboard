@@ -57,7 +57,7 @@ SIDECAR_EXTS = METRICS_EXTS + READER_EXTS + EXTRA_SIDECAR_EXTS
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 from kindle_reading_dashboard.vocab import load_vocabulary  # noqa: E402
-from kindle_reading_dashboard.clippings import parse_clippings  # noqa: E402
+from kindle_reading_dashboard.clippings import parse_clippings, merge_clippings_bytes  # noqa: E402
 from kindle_reading_dashboard.xray import parse_xray, parse_phl, parse_end_actions  # noqa: E402
 from kindle_reading_dashboard.timer_stats import compute_timer_stats  # noqa: E402
 from kindle_reading_dashboard.telemetry import parse_fmcache_telemetry  # noqa: E402
@@ -152,9 +152,19 @@ def sync_ssh():
         clip = _ssh_read(c, "/mnt/us/documents/My Clippings.txt")
         if clip:
             os.makedirs(DOCS_CACHE, exist_ok=True)
+            if os.path.isfile(CLIPPINGS_PATH):
+                try:
+                    with open(CLIPPINGS_PATH, "rb") as f:
+                        old_clip = f.read()
+                    merged_clip = merge_clippings_bytes(old_clip, clip)
+                except Exception as e:
+                    print("warning: failed to merge existing My Clippings.txt: %s" % e)
+                    merged_clip = clip
+            else:
+                merged_clip = clip
             with open(CLIPPINGS_PATH, "wb") as f:
-                f.write(clip)
-            print("My Clippings.txt (%d bytes)" % len(clip))
+                f.write(merged_clip)
+            print("My Clippings.txt (%d bytes)" % len(merged_clip))
     except Exception as e:
         print("My Clippings.txt skipped (%s)" % e)
     # 1e) Cover thumbnails
@@ -229,8 +239,24 @@ def sync_local(docs):
     # My Clippings.txt
     clip_src = os.path.join(docs, "My Clippings.txt")
     if os.path.isfile(clip_src):
-        shutil.copy2(clip_src, CLIPPINGS_PATH)
-        print("copied My Clippings.txt")
+        try:
+            with open(clip_src, "rb") as f:
+                new_clip = f.read()
+            if os.path.isfile(CLIPPINGS_PATH):
+                try:
+                    with open(CLIPPINGS_PATH, "rb") as f:
+                        old_clip = f.read()
+                    merged_clip = merge_clippings_bytes(old_clip, new_clip)
+                except Exception as e:
+                    print("warning: failed to merge existing My Clippings.txt: %s" % e)
+                    merged_clip = new_clip
+            else:
+                merged_clip = new_clip
+            with open(CLIPPINGS_PATH, "wb") as f:
+                f.write(merged_clip)
+            print("copied My Clippings.txt (%d bytes)" % len(merged_clip))
+        except Exception as e:
+            print("warning: failed to copy My Clippings.txt: %s" % e)
 
     # thumbnails
     thumb_dir = os.path.join(root, "system", "thumbnails")
@@ -518,8 +544,10 @@ def _load_existing_archive(cache_dir, web_dir):
                     data = json.load(f)
                 if isinstance(data, dict) and "books" in data and isinstance(data["books"], list):
                     return data["books"]
-            except Exception:
-                pass
+                else:
+                    print("warning: invalid archive format in %s" % p)
+            except Exception as e:
+                print("warning: failed to read %s: %s" % (p, e))
     return []
 
 
@@ -555,13 +583,13 @@ def build():
         uuid_val = b.get("uuid")
         nt = _norm(b.get("title"))
         if cde:
-            archived_by_cde[str(cde)] = b
+            archived_by_cde.setdefault(str(cde), []).append(b)
         if guid:
-            archived_by_guid[str(guid)] = b
+            archived_by_guid.setdefault(str(guid), []).append(b)
         if uuid_val and not str(uuid_val).startswith("synthetic-"):
             archived_by_uuid[str(uuid_val)] = b
         if nt:
-            archived_by_norm.setdefault(nt, b)
+            archived_by_norm.setdefault(nt, []).append(b)
 
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -595,6 +623,8 @@ def build():
     matched_guids = set()
     matched_uuids = set()
     matched_norm_titles = set()
+    matched_archived_records = set()
+    matched_clipping_titles = set()
 
     for row in rows:
         r = {k: row[k] for k in cols}
@@ -663,23 +693,39 @@ def build():
 
         title = r.get("p_titles_0_nominal") or "(ללא כותרת)"
         norm_title = _norm(title)
-        book_vocab = vocab_data["by_book"].get(cde) or (vocab_data["by_book"].get(guid) if guid else []) or vocab_data["by_title"].get(norm_title, []) or []
-        book_clippings = clippings_data["by_title"].get(norm_title, [])
-        book_thumb = thumbnails_map.get(cde) or (thumbnails_map.get(guid) if guid else None)
-        book_telemetry = telemetry_data["books"].get(cde, {})
 
         has_sidecar = bool(tm or azw3r)
 
         # Merge with archived record if available (preserve stats if sidecars were cleared)
         archived_match = None
-        if cde and str(cde) in archived_by_cde:
-            archived_match = archived_by_cde[str(cde)]
-        elif guid and str(guid) in archived_by_guid:
-            archived_match = archived_by_guid[str(guid)]
-        elif r.get("p_uuid") and str(r["p_uuid"]) in archived_by_uuid:
-            archived_match = archived_by_uuid[str(r["p_uuid"])]
-        elif norm_title and norm_title in archived_by_norm:
-            archived_match = archived_by_norm[norm_title]
+        u = r.get("p_uuid")
+        if u and str(u) in archived_by_uuid:
+            archived_match = archived_by_uuid[str(u)]
+        elif guid and str(guid) in archived_by_guid and len(archived_by_guid[str(guid)]) == 1:
+            archived_match = archived_by_guid[str(guid)][0]
+        elif cde and str(cde) in archived_by_cde and len(archived_by_cde[str(cde)]) == 1:
+            archived_match = archived_by_cde[str(cde)][0]
+        elif norm_title and norm_title in archived_by_norm and len(archived_by_norm[norm_title]) == 1:
+            candidate = archived_by_norm[norm_title][0]
+            cand_author = _norm(candidate.get("author"))
+            row_author = _norm(_author(r))
+            if cand_author and row_author and cand_author == row_author:
+                archived_match = candidate
+
+        if archived_match:
+            matched_archived_records.add(id(archived_match))
+
+        book_vocab = (vocab_data["by_book"].get(cde)
+                      or (vocab_data["by_book"].get(guid) if guid else [])
+                      or vocab_data["by_title"].get(norm_title, [])
+                      or [])
+        book_clippings = clippings_data["by_title"].get(norm_title, [])
+        if not book_clippings and archived_match:
+            arch_nt = _norm(archived_match.get("title"))
+            if arch_nt and arch_nt in clippings_data["by_title"]:
+                book_clippings = clippings_data["by_title"][arch_nt]
+        book_thumb = thumbnails_map.get(cde) or (thumbnails_map.get(guid) if guid else None)
+        book_telemetry = telemetry_data["books"].get(cde, {})
 
         if archived_match:
             if not has_sidecar and archived_match.get("has_sidecar"):
@@ -703,6 +749,14 @@ def build():
                 book_vocab = archived_match["vocabulary"]
             if archived_match.get("read_status") == "read" and read_status != "reading":
                 read_status = "read"
+
+        if book_clippings:
+            if norm_title in clippings_data["by_title"]:
+                matched_clipping_titles.add(norm_title)
+            if archived_match:
+                arch_nt = _norm(archived_match.get("title"))
+                if arch_nt and arch_nt in clippings_data["by_title"]:
+                    matched_clipping_titles.add(arch_nt)
 
         book = {
             "uuid": r.get("p_uuid"),
@@ -772,15 +826,19 @@ def build():
     # Process archived books that are no longer in cc.db (deleted from Kindle)
     archived_books_to_keep = []
     for b in existing_books:
+        if id(b) in matched_archived_records:
+            continue
+
         cde = b.get("cdeKey")
         guid = b.get("guid")
         uuid_val = b.get("uuid")
         nt = _norm(b.get("title"))
 
-        if (cde and str(cde) in matched_asins) or \
-           (guid and str(guid) in matched_guids) or \
-           (uuid_val and str(uuid_val) in matched_uuids) or \
-           (nt and nt in matched_norm_titles):
+        if uuid_val and str(uuid_val) in matched_uuids:
+            continue
+        if guid and str(guid) in matched_guids and len(archived_by_guid.get(str(guid), [])) == 1:
+            continue
+        if cde and str(cde) in matched_asins and len(archived_by_cde.get(str(cde), [])) == 1:
             continue
 
         b_copy = dict(b)
@@ -793,6 +851,7 @@ def build():
             new_clips = clippings_data["by_title"].get(nt, [])
             if new_clips:
                 b_copy["clippings"] = new_clips
+                matched_clipping_titles.add(nt)
             new_vocab = (vocab_data["by_book"].get(cde)
                          or (vocab_data["by_book"].get(guid) if guid else [])
                          or vocab_data["by_title"].get(nt, []))
@@ -829,6 +888,8 @@ def build():
                       or (vocab_data["by_book"].get(guid) if guid else [])
                       or vocab_data["by_title"].get(v_norm, []))
         book_clippings = clippings_data["by_title"].get(v_norm, [])
+        if book_clippings:
+            matched_clipping_titles.add(v_norm)
 
         if asin:
             matched_asins.add(str(asin))
@@ -891,9 +952,10 @@ def build():
 
     # Process unmatched clippings from My Clippings.txt
     for norm_title, clip_list in clippings_data.get("by_title", {}).items():
-        if norm_title in matched_norm_titles:
+        if norm_title in matched_norm_titles or norm_title in matched_clipping_titles:
             continue
         matched_norm_titles.add(norm_title)
+        matched_clipping_titles.add(norm_title)
         first_clip = clip_list[0] if clip_list else {}
         title = first_clip.get("title") or norm_title
         author = first_clip.get("author") or ""
@@ -949,6 +1011,11 @@ def build():
     # sort: most-read first
     all_books.sort(key=lambda b: -(b.get("stats", {}).get("minutes") or 0))
 
+    unmatched_clippings = sum(len(b.get("clippings") or []) for b in synthetic_books)
+    unmatched_clipping_titles = sum(1 for b in synthetic_books if b.get("clippings"))
+    clippings_data["stats"]["unmatched_clippings"] = unmatched_clippings
+    clippings_data["stats"]["unmatched_titles"] = unmatched_clipping_titles
+
     totals = {
         "books": len(all_books),
         "on_device_books": sum(1 for b in all_books if b.get("on_device")),
@@ -962,6 +1029,7 @@ def build():
         "vocabulary_words": vocab_data["stats"]["total_words"],
         "vocabulary_lookups": vocab_data["stats"]["total_lookups"],
         "clippings_count": clippings_data["stats"]["total_clippings"],
+        "unmatched_clippings_count": unmatched_clippings,
         "fm_aggregate": fm["aggregate"],   # account-wide {read, manual_unread, unknown}
     }
     tmin = sum((b.get("stats", {}).get("minutes") or 0) for b in all_books)
@@ -996,9 +1064,9 @@ def build():
     with open(os.path.join(WEB, "library.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
 
-    print("built library.json: %d books (%d active, %d archived), %d with reading data, %.1f h, %d words, %d vocab words, %d clippings"
+    print("built library.json: %d books (%d active, %d archived), %d with reading data, %.1f h, %d words, %d vocab words, %d clippings (%d unmatched)"
           % (totals["books"], totals["on_device_books"], totals["archived_books"], totals["with_sidecar"],
-             totals["hours"], totals["words"], totals["vocabulary_words"], totals["clippings_count"]))
+             totals["hours"], totals["words"], totals["vocabulary_words"], totals["clippings_count"], unmatched_clippings))
 
 
 # --------------------------------------------------------------------------- #

@@ -103,3 +103,55 @@ def parse_clippings(content_or_path: str) -> Dict[str, Any]:
         "clippings": clippings_list,
         "by_title": by_title,
     }
+
+
+def _extract_clipping_blocks(text: str) -> List[tuple]:
+    """Split text into raw entry blocks with deduplication keys."""
+    raw_blocks = text.split("==========")
+    blocks = []
+    for block in raw_blocks:
+        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
+        if len(lines) < 2:
+            continue
+        title_line = lines[0]
+        meta_line = lines[1]
+        body = "\n".join(lines[2:]).strip() if len(lines) > 2 else ""
+        key = (title_line, meta_line, body)
+        blocks.append((key, block.strip()))
+    return blocks
+
+
+def merge_clippings_text(existing_text: str, incoming_text: str) -> str:
+    """Merge existing and incoming clippings text, preserving all older entries and appending new ones."""
+    if not existing_text or not existing_text.strip():
+        return incoming_text or ""
+    if not incoming_text or not incoming_text.strip():
+        return existing_text
+
+    existing_blocks = _extract_clipping_blocks(existing_text)
+    if not existing_blocks:
+        return incoming_text
+
+    incoming_blocks = _extract_clipping_blocks(incoming_text)
+    if not incoming_blocks:
+        return existing_text
+
+    seen_keys = {key for key, _ in existing_blocks}
+    new_raw = [raw for key, raw in incoming_blocks if key not in seen_keys]
+
+    if not new_raw:
+        return existing_text
+
+    all_raw = [raw for _, raw in existing_blocks] + new_raw
+    return "\n==========\n".join(all_raw) + "\n==========\n"
+
+
+def merge_clippings_bytes(existing_bytes: bytes, incoming_bytes: bytes) -> bytes:
+    """Merge existing and incoming clippings byte strings, returning UTF-8 with BOM bytes."""
+    existing_text = existing_bytes.decode("utf-8-sig", errors="replace") if existing_bytes else ""
+    incoming_text = incoming_bytes.decode("utf-8-sig", errors="replace") if incoming_bytes else ""
+    merged_text = merge_clippings_text(existing_text, incoming_text)
+    if not merged_text.startswith("\ufeff"):
+        merged_text = "\ufeff" + merged_text
+    return merged_text.encode("utf-8")
+
