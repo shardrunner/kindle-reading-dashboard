@@ -11,7 +11,7 @@ Usage:
     python reading_stats.py [DOCUMENTS_DIR]
 Default DOCUMENTS_DIR = D:/documents  (Kindle mounted as a drive)
 """
-import csv, glob, json, os, subprocess, sys
+import csv, glob, json, os, re, subprocess, sys
 
 DOCS = sys.argv[1] if len(sys.argv) > 1 else "D:/documents"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +19,12 @@ KRDS_PY = os.path.join(HERE, "krds.py")
 
 # Metrics sidecars, by container format: AZW3, KFX, legacy MOBI.
 METRICS_EXTS = (".azw3f", ".yjf", ".mbs")
+
+# The Kindle appends a device/account hash to the sidecar basename:
+# "<title>_<ASIN><hash>.azw3f". It differs per device, so match its shape rather
+# than one device's value. Exactly 32 hex chars, not a greedy [0-9a-fA-F]+$: an
+# ASIN can itself end in hex ("_B00JBVUJM8"), which a greedy match would eat.
+_DEVICE_HASH_RE = re.compile(r"[0-9a-fA-F]{32}$")
 
 
 def _strip_ext(name, exts):
@@ -42,8 +48,8 @@ def decode_all(docs):
 
 
 def clean_title(path):
-    b = os.path.basename(path).split("7d1790cc")[0]
-    return _strip_ext(b, METRICS_EXTS).strip(" -_")
+    b = _strip_ext(os.path.basename(path), METRICS_EXTS)
+    return _DEVICE_HASH_RE.sub("", b).strip(" -_")
 
 
 def main():
