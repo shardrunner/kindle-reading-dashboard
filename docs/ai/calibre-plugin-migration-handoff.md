@@ -20,6 +20,7 @@ The Calibre plugin operates in dedicated **SSH (usbnet / Wi-Fi)** mode to pull c
 10. **Read Status** (`#kreadstatus`) — Consolidated `read`, `reading`, `unread` incorporating `fmcache.db`.
 11. **Last Read Date** (`#klastread`) — Aware UTC timestamp from `lpr`/`fpr`/`p_lastAccess`.
 12. **Native Calibre Annotation Database Sync** (`db.set_annotations_for_book`) — Directly imports quotes, notes, and Kindle positions into Calibre's native annotations table.
+13. **Non-Destructive Clippings & Vocab Synthesis** — Books removed from the Kindle's `cc.db` that still have entries in `My Clippings.txt` or `vocab.db` are synthesized and matched against the Calibre library, preserving all highlights and lookup counts.
 
 ---
 

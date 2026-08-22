@@ -23,6 +23,7 @@ During `sync` (SSH or USB), all raw files are mirrored locally under `reader-das
 
 ```
 reader-dashboard/cache/
+├── archive.json                           # Persistent cumulative archive (never loses deleted books)
 ├── cc.db                                  # Content Catalog SQLite database
 ├── fmcache.db                             # Fast-metrics telemetry & read states
 ├── vocab.db                               # Vocabulary Builder SQLite database

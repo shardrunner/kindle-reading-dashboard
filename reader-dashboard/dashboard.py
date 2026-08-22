@@ -501,6 +501,28 @@ def load_fmcache():
     return out
 
 
+def _norm(s):
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
+def _load_existing_archive(cache_dir, web_dir):
+    """Load previously saved archive.json (or fallback to web/library.json)."""
+    candidates = [
+        os.path.join(cache_dir, "archive.json"),
+        os.path.join(web_dir, "library.json"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and "books" in data and isinstance(data["books"], list):
+                    return data["books"]
+            except Exception:
+                pass
+    return []
+
+
 def build():
     os.makedirs(WEB, exist_ok=True)
     if not os.path.exists(DB_PATH):
@@ -519,6 +541,27 @@ def build():
                 parts = f.split("_")
                 if len(parts) >= 2:
                     thumbnails_map[parts[1]] = "thumbnails/%s" % f
+
+    # Load existing archive to ensure deleted books are preserved
+    existing_books = _load_existing_archive(CACHE, WEB)
+    archived_by_cde = {}
+    archived_by_guid = {}
+    archived_by_uuid = {}
+    archived_by_norm = {}
+
+    for b in existing_books:
+        cde = b.get("cdeKey")
+        guid = b.get("guid")
+        uuid_val = b.get("uuid")
+        nt = _norm(b.get("title"))
+        if cde:
+            archived_by_cde[str(cde)] = b
+        if guid:
+            archived_by_guid[str(guid)] = b
+        if uuid_val and not str(uuid_val).startswith("synthetic-"):
+            archived_by_uuid[str(uuid_val)] = b
+        if nt:
+            archived_by_norm.setdefault(nt, b)
 
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -547,7 +590,12 @@ def build():
     rows = cur.execute(
         "SELECT * FROM Entries WHERE p_type='Entry:Item'").fetchall()
 
-    books = []
+    active_books = []
+    matched_asins = set()
+    matched_guids = set()
+    matched_uuids = set()
+    matched_norm_titles = set()
+
     for row in rows:
         r = {k: row[k] for k in cols}
         loc = r.get("p_location") or ""
@@ -614,11 +662,43 @@ def build():
             read_status = "unread"
 
         title = r.get("p_titles_0_nominal") or "(ללא כותרת)"
-        norm_title = "".join(ch for ch in title.lower() if ch.isalnum())
+        norm_title = _norm(title)
         book_vocab = vocab_data["by_book"].get(cde) or (vocab_data["by_book"].get(guid) if guid else []) or []
         book_clippings = clippings_data["by_title"].get(norm_title, [])
         book_thumb = thumbnails_map.get(cde) or (thumbnails_map.get(guid) if guid else None)
         book_telemetry = telemetry_data["books"].get(cde, {})
+
+        has_sidecar = bool(tm or azw3r)
+
+        # Merge with archived record if available (preserve stats if sidecars were cleared)
+        archived_match = None
+        if cde and str(cde) in archived_by_cde:
+            archived_match = archived_by_cde[str(cde)]
+        elif guid and str(guid) in archived_by_guid:
+            archived_match = archived_by_guid[str(guid)]
+        elif r.get("p_uuid") and str(r["p_uuid"]) in archived_by_uuid:
+            archived_match = archived_by_uuid[str(r["p_uuid"])]
+        elif norm_title and norm_title in archived_by_norm:
+            archived_match = archived_by_norm[norm_title]
+
+        if archived_match:
+            if not has_sidecar and archived_match.get("has_sidecar"):
+                stats = archived_match.get("stats", {})
+                has_sidecar = True
+                if archived_match.get("azw3f"):
+                    azw3f = archived_match["azw3f"]
+                if archived_match.get("azw3r"):
+                    azw3r = archived_match["azw3r"]
+            if not annots and archived_match.get("annotations"):
+                annots = archived_match["annotations"]
+            if not xray_data and archived_match.get("xray"):
+                xray_data = archived_match["xray"]
+            if not phl_data and archived_match.get("popular_highlights"):
+                phl_data = archived_match["popular_highlights"]
+            if not ea_data and archived_match.get("end_actions"):
+                ea_data = archived_match["end_actions"]
+            if archived_match.get("read_status") == "read" and read_status != "reading":
+                read_status = "read"
 
         book = {
             "uuid": r.get("p_uuid"),
@@ -666,31 +746,218 @@ def build():
             "xray": xray_data if (xray_data.get("characters") or xray_data.get("topics")) else None,
             "popular_highlights": phl_data if phl_data else None,
             "end_actions": ea_data if ea_data else None,
-            "has_sidecar": bool(tm or azw3r),
+            "has_sidecar": has_sidecar,
+            "on_device": True,
             # raw blobs for the detail page
             "cc_raw": {k: v for k, v in r.items() if v is not None},
             "azw3f": azw3f,
             "azw3r": azw3r,
         }
-        books.append(book)
+        active_books.append(book)
+        if cde:
+            matched_asins.add(str(cde))
+        if guid:
+            matched_guids.add(str(guid))
+        if r.get("p_uuid"):
+            matched_uuids.add(str(r["p_uuid"]))
+        if norm_title:
+            matched_norm_titles.add(norm_title)
+
+    con.close()
+
+    # Process archived books that are no longer in cc.db (deleted from Kindle)
+    archived_books_to_keep = []
+    for b in existing_books:
+        cde = b.get("cdeKey")
+        guid = b.get("guid")
+        uuid_val = b.get("uuid")
+        nt = _norm(b.get("title"))
+
+        if (cde and str(cde) in matched_asins) or \
+           (guid and str(guid) in matched_guids) or \
+           (uuid_val and str(uuid_val) in matched_uuids) or \
+           (nt and nt in matched_norm_titles):
+            continue
+
+        b_copy = dict(b)
+        b_copy["on_device"] = False
+
+        if nt:
+            new_clips = clippings_data["by_title"].get(nt, [])
+            if new_clips:
+                b_copy["clippings"] = new_clips
+            new_vocab = (vocab_data["by_book"].get(cde)
+                         or (vocab_data["by_book"].get(guid) if guid else [])
+                         or vocab_data["by_title"].get(nt, []))
+            if new_vocab:
+                b_copy["vocabulary"] = new_vocab
+
+        if cde and cde in telemetry_data.get("books", {}):
+            b_copy["telemetry"] = telemetry_data["books"][cde]
+
+        if cde:
+            matched_asins.add(str(cde))
+        if guid:
+            matched_guids.add(str(guid))
+        if uuid_val:
+            matched_uuids.add(str(uuid_val))
+        if nt:
+            matched_norm_titles.add(nt)
+
+        archived_books_to_keep.append(b_copy)
+
+    # Process unmatched books from vocab.db (BOOK_INFO)
+    synthetic_books = []
+    vocab_books = vocab_data.get("books", {})
+    for bid, b_info in vocab_books.items():
+        asin = b_info.get("asin")
+        guid = b_info.get("guid")
+        v_title = b_info.get("title") or ""
+        v_author = b_info.get("authors") or ""
+        v_norm = _norm(v_title)
+        if (asin and str(asin) in matched_asins) or (guid and str(guid) in matched_guids) or (v_norm and v_norm in matched_norm_titles):
+            continue
+
+        book_vocab = (vocab_data["by_book"].get(asin)
+                      or (vocab_data["by_book"].get(guid) if guid else [])
+                      or vocab_data["by_title"].get(v_norm, []))
+        book_clippings = clippings_data["by_title"].get(v_norm, [])
+
+        if asin:
+            matched_asins.add(str(asin))
+        if guid:
+            matched_guids.add(str(guid))
+        if v_norm:
+            matched_norm_titles.add(v_norm)
+
+        if book_vocab or book_clippings:
+            book_thumb = thumbnails_map.get(asin) or (thumbnails_map.get(guid) if guid else None)
+            book_telemetry = telemetry_data["books"].get(asin, {}) if asin else {}
+            synthetic_books.append({
+                "uuid": "synthetic-" + (asin or v_norm),
+                "title": v_title,
+                "author": v_author,
+                "cdeKey": asin,
+                "cdeType": "EBOK" if asin else None,
+                "guid": guid,
+                "publisher": None,
+                "language": b_info.get("lang"),
+                "publicationDate": None,
+                "addedDate": None,
+                "originType": None,
+                "isDRMProtected": False,
+                "isIndexed": False,
+                "diskUsage": None,
+                "contentSize": None,
+                "watermark": None,
+                "mimeType": None,
+                "thumbnail": book_thumb,
+                "percentFinished": None,
+                "readState": None,
+                "read_status": "read" if fm["read_state"].get(asin) == "READ" else "unread",
+                "fm_read_state": fm["read_state"].get(asin),
+                "dictionary_override": None,
+                "device_sessions": fm["sessions"].get(asin, []),
+                "telemetry": book_telemetry,
+                "fmcache_raw": {
+                    "read_state": fm["read_state"].get(asin),
+                    "reading_sessions": fm["sessions"].get(asin, []),
+                    "records": fm["records"].get(asin, []),
+                },
+                "lastAccess": None,
+                "location": None,
+                "isArchived": 1,
+                "series": None,
+                "stats": {},
+                "annotations": [],
+                "vocabulary": book_vocab,
+                "clippings": book_clippings,
+                "xray": None,
+                "popular_highlights": None,
+                "end_actions": None,
+                "has_sidecar": False,
+                "cc_raw": {},
+                "azw3f": {},
+                "azw3r": {},
+                "on_device": False,
+            })
+
+    # Process unmatched clippings from My Clippings.txt
+    for norm_title, clip_list in clippings_data.get("by_title", {}).items():
+        if norm_title in matched_norm_titles:
+            continue
+        matched_norm_titles.add(norm_title)
+        first_clip = clip_list[0] if clip_list else {}
+        title = first_clip.get("title") or norm_title
+        author = first_clip.get("author") or ""
+        book_vocab = vocab_data["by_title"].get(norm_title, [])
+
+        synthetic_books.append({
+            "uuid": "synthetic-" + norm_title,
+            "title": title,
+            "author": author,
+            "cdeKey": None,
+            "cdeType": None,
+            "guid": None,
+            "publisher": None,
+            "language": None,
+            "publicationDate": None,
+            "addedDate": None,
+            "originType": None,
+            "isDRMProtected": False,
+            "isIndexed": False,
+            "diskUsage": None,
+            "contentSize": None,
+            "watermark": None,
+            "mimeType": None,
+            "thumbnail": None,
+            "percentFinished": None,
+            "readState": None,
+            "read_status": "unread",
+            "fm_read_state": None,
+            "dictionary_override": None,
+            "device_sessions": [],
+            "telemetry": {},
+            "fmcache_raw": {"read_state": None, "reading_sessions": [], "records": []},
+            "lastAccess": None,
+            "location": None,
+            "isArchived": 1,
+            "series": None,
+            "stats": {},
+            "annotations": [],
+            "vocabulary": book_vocab,
+            "clippings": clip_list,
+            "xray": None,
+            "popular_highlights": None,
+            "end_actions": None,
+            "has_sidecar": False,
+            "cc_raw": {},
+            "azw3f": {},
+            "azw3r": {},
+            "on_device": False,
+        })
+
+    all_books = active_books + archived_books_to_keep + synthetic_books
 
     # sort: most-read first
-    books.sort(key=lambda b: -(b["stats"].get("minutes") or 0))
+    all_books.sort(key=lambda b: -(b.get("stats", {}).get("minutes") or 0))
 
     totals = {
-        "books": len(books),
-        "with_sidecar": sum(1 for b in books if b["has_sidecar"]),
-        "hours": round(sum((b["stats"].get("minutes") or 0) for b in books) / 60, 1),
-        "words": sum((b["stats"].get("words_read") or 0) for b in books),
-        "annotations": sum(len(b["annotations"]) for b in books),
-        "read": sum(1 for b in books if b["read_status"] == "read"),
-        "reading": sum(1 for b in books if b["read_status"] == "reading"),
+        "books": len(all_books),
+        "on_device_books": sum(1 for b in all_books if b.get("on_device")),
+        "archived_books": sum(1 for b in all_books if not b.get("on_device")),
+        "with_sidecar": sum(1 for b in all_books if b.get("has_sidecar")),
+        "hours": round(sum((b.get("stats", {}).get("minutes") or 0) for b in all_books) / 60, 1),
+        "words": sum((b.get("stats", {}).get("words_read") or 0) for b in all_books),
+        "annotations": sum(len(b.get("annotations") or []) for b in all_books),
+        "read": sum(1 for b in all_books if b.get("read_status") == "read"),
+        "reading": sum(1 for b in all_books if b.get("read_status") == "reading"),
         "vocabulary_words": vocab_data["stats"]["total_words"],
         "vocabulary_lookups": vocab_data["stats"]["total_lookups"],
         "clippings_count": clippings_data["stats"]["total_clippings"],
         "fm_aggregate": fm["aggregate"],   # account-wide {read, manual_unread, unknown}
     }
-    tmin = sum((b["stats"].get("minutes") or 0) for b in books)
+    tmin = sum((b.get("stats", {}).get("minutes") or 0) for b in all_books)
     twords = totals["words"]
     totals["avg_wpm"] = round(twords / tmin) if tmin else 0
 
@@ -708,14 +975,23 @@ def build():
             "aggregate": telemetry_data.get("aggregate"),
             "total_books_with_events": len(telemetry_data.get("books", {})),
         },
-        "books": books,
+        "books": all_books,
     }
+
+    # Save to persistent archive in CACHE
+    archive_file = os.path.join(CACHE, "archive.json")
+    try:
+        with open(archive_file, "w", encoding="utf-8") as f:
+            json.dump({"books": all_books}, f, ensure_ascii=False, indent=1)
+    except Exception as e:
+        print("warning: failed to write %s: %s" % (archive_file, e))
+
     with open(os.path.join(WEB, "library.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
-    con.close()
-    print("built library.json: %d books, %d with reading data, %.1f h, %d words, %d vocab words, %d clippings"
-          % (totals["books"], totals["with_sidecar"], totals["hours"], totals["words"],
-             totals["vocabulary_words"], totals["clippings_count"]))
+
+    print("built library.json: %d books (%d active, %d archived), %d with reading data, %.1f h, %d words, %d vocab words, %d clippings"
+          % (totals["books"], totals["on_device_books"], totals["archived_books"], totals["with_sidecar"],
+             totals["hours"], totals["words"], totals["vocabulary_words"], totals["clippings_count"]))
 
 
 # --------------------------------------------------------------------------- #
@@ -723,6 +999,7 @@ def build():
 # --------------------------------------------------------------------------- #
 class Handler(SimpleHTTPRequestHandler):
     sync_mode = ("ssh", None)  # (mode, local_path)
+
 
     def __init__(self, *a, **k):
         super().__init__(*a, directory=WEB, **k)

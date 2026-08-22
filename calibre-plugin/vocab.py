@@ -147,6 +147,8 @@ def load_vocabulary(db_path: str) -> Dict[str, Any]:
             "learning_words": learning,
         },
         "words": words_list,
+        "books": books,
         "by_book": lookups_by_book,
         "by_title": lookups_by_title,
     }
+

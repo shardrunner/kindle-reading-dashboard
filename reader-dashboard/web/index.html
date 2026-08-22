@@ -22,6 +22,8 @@
     <input class="search" id="search" placeholder="Search title / author…">
     <select id="filter">
       <option value="all">All books</option>
+      <option value="on_device">On Kindle</option>
+      <option value="archived">Archived / Deleted</option>
       <option value="reading">Reading</option>
       <option value="done">Read</option>
       <option value="sidecar">With reading data</option>
@@ -72,6 +74,8 @@ function render() {
   let list = BOOKS.filter(b => {
     if (q && !((b.title || '').toLowerCase().includes(q) ||
                (b.author || '').toLowerCase().includes(q))) return false;
+    if (f === 'on_device' && !b.on_device) return false;
+    if (f === 'archived' && b.on_device) return false;
     if (f === 'reading' && b.read_status !== 'reading') return false;
     if (f === 'done' && b.read_status !== 'read') return false;
     if (f === 'sidecar' && !b.has_sidecar) return false;
@@ -90,8 +94,9 @@ function render() {
     const wpm = s.wpm_reading || s.wpm_overall;
     const cp = currentPage(b), tp = totalPages(b);
     const pageCell = (cp != null && tp) ? `${cp}/${tp}` : (tp ? `–/${tp}` : '—');
+    const archBadge = b.on_device === false ? ' <span class="pill muted" style="font-size:10px;padding:1px 5px;margin-left:4px">Archived</span>' : '';
     return `<tr onclick="location='book.html?uuid=${encodeURIComponent(b.uuid)}'" class="${b.has_sidecar ? '' : 'nosc'}">
-      <td class="title">${esc(b.title)}</td>
+      <td class="title">${esc(b.title)}${archBadge}</td>
       <td class="author">${esc(b.author) || '—'}</td>
       <td class="muted">${b.series ? esc(b.series.name || b.series.label || '✓') : '—'}</td>
       <td class="num"><div style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
@@ -108,8 +113,9 @@ function render() {
 function esc(s) { return (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 function renderTotals(t) {
+  const devStat = t.on_device_books != null ? ` (${t.on_device_books} on device)` : '';
   document.getElementById('totals').innerHTML = `
-    <div class="stat"><div class="n">${t.books}</div><div class="l">Books</div></div>
+    <div class="stat"><div class="n">${t.books}</div><div class="l">Books${devStat}</div></div>
     <div class="stat"><div class="n">${t.hours}</div><div class="l">Reading hours</div></div>
     <div class="stat"><div class="n">${fmtNum(t.words)}</div><div class="l">Words read</div></div>
     <div class="stat"><div class="n">${t.avg_wpm}</div><div class="l">Avg pace (WPM)</div></div>
@@ -118,6 +124,7 @@ function renderTotals(t) {
     ${t.clippings_count ? `<div class="stat"><div class="n">${t.clippings_count}</div><div class="l">Clippings</div></div>` : ''}
     ${t.vocabulary_words ? `<div class="stat"><div class="n">${t.vocabulary_words}</div><div class="l">Vocab words</div></div>` : ''}`;
 }
+
 
 document.querySelectorAll('th[data-k]').forEach(th => th.onclick = () => {
   const k = th.dataset.k;

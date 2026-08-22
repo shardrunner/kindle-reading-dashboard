@@ -440,6 +440,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         "last_read": _last_read(azw3f, read_status=read_status, cc_last_access=cc_last_access),
         "clippings_list": clippings_list,
         "has_data": has_data,
+        "on_device": True,
     }
 
 
@@ -460,6 +461,10 @@ def build_from_ccdb(cache):
     rows = cur.execute("SELECT * FROM Entries WHERE p_type='Entry:Item'").fetchall()
     books = []
 
+    matched_asins = set()
+    matched_guids = set()
+    matched_norm_titles = set()
+
     for row in rows:
         r = {k: row[k] for k in cols}
         loc = r.get("p_location") or ""
@@ -479,6 +484,13 @@ def build_from_ccdb(cache):
         guid = r.get("p_guid")
         title = r.get("p_titles_0_nominal") or ""
         norm_title = _norm(title)
+
+        if cde:
+            matched_asins.add(str(cde))
+        if guid:
+            matched_guids.add(str(guid))
+        if norm_title:
+            matched_norm_titles.add(norm_title)
 
         # Match vocabulary lookups by ASIN, GUID, or normalized title
         book_vocab = (vocab_data["by_book"].get(cde)
@@ -510,6 +522,93 @@ def build_from_ccdb(cache):
             cc_last_access=r.get("p_lastAccess")))
 
     con.close()
+
+    # Match remaining books from vocab.db (BOOK_INFO) not present in cc.db
+    vocab_books = vocab_data.get("books", {})
+    for bid, b_info in vocab_books.items():
+        asin = b_info.get("asin")
+        guid = b_info.get("guid")
+        v_title = b_info.get("title") or ""
+        v_author = b_info.get("authors") or ""
+        v_norm = _norm(v_title)
+        if (asin and str(asin) in matched_asins) or (guid and str(guid) in matched_guids) or (v_norm and v_norm in matched_norm_titles):
+            continue
+
+        book_vocab = (vocab_data["by_book"].get(asin)
+                      or (vocab_data["by_book"].get(guid) if guid else [])
+                      or vocab_data["by_title"].get(v_norm, []))
+        book_clippings = clippings_data["by_title"].get(v_norm, [])
+
+        if asin:
+            matched_asins.add(str(asin))
+        if guid:
+            matched_guids.add(str(guid))
+        if v_norm:
+            matched_norm_titles.add(v_norm)
+
+        if book_vocab or book_clippings:
+            books.append({
+                "title": v_title,
+                "author": v_author,
+                "asin": asin,
+                "guid": guid,
+                "norm_title": v_norm,
+                "hours": None,
+                "minutes": None,
+                "wpm": None,
+                "wpm_overall": None,
+                "wpm_std_dev": None,
+                "progress": None,
+                "page": None,
+                "words": None,
+                "book_words": None,
+                "annotations": None,
+                "clippings": len(book_clippings) or None,
+                "vocab_count": len(book_vocab) or None,
+                "origin": "Archived / Clippings",
+                "status": "unread",
+                "last_read": None,
+                "clippings_list": book_clippings,
+                "has_data": bool(book_clippings or book_vocab),
+                "on_device": False,
+            })
+
+    # Match remaining clippings from My Clippings.txt not present in cc.db or vocab.db
+    for norm_title, clip_list in clippings_data.get("by_title", {}).items():
+        if norm_title in matched_norm_titles:
+            continue
+        matched_norm_titles.add(norm_title)
+        first_clip = clip_list[0] if clip_list else {}
+        title = first_clip.get("title") or norm_title
+        author = first_clip.get("author") or ""
+        book_vocab = vocab_data["by_title"].get(norm_title, [])
+
+        books.append({
+            "title": title,
+            "author": author,
+            "asin": None,
+            "guid": None,
+            "norm_title": norm_title,
+            "hours": None,
+            "minutes": None,
+            "wpm": None,
+            "wpm_overall": None,
+            "wpm_std_dev": None,
+            "progress": None,
+            "page": None,
+            "words": None,
+            "book_words": None,
+            "annotations": None,
+            "clippings": len(clip_list) or None,
+            "vocab_count": len(book_vocab) or None,
+            "origin": "Archived / Clippings",
+            "status": "unread",
+            "last_read": None,
+            "clippings_list": clip_list,
+            "has_data": True,
+            "on_device": False,
+        })
+
     return books
 
 
@@ -518,3 +617,4 @@ def collect(cache, cfg, progress=lambda *a: None):
     sync_ssh(cache, cfg, progress)
     books = build_from_ccdb(cache)
     return books, "ssh"
+

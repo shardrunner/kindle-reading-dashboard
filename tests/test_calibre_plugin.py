@@ -188,6 +188,107 @@ def test_book_marked_read_without_stats():
     assert book["progress"] == 100
     assert book["has_data"] is True
     assert book["hours"] is None
+    assert book["on_device"] is True
+
+
+def test_build_from_ccdb_with_deleted_books_and_clippings():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # 1. cc.db has only 1 active book (Book A)
+        db_path = os.path.join(tmpdir, "cc.db")
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Active Book.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'watermark-test', 'guid-active', 'application/x-mobipocket-ebook',
+            'Active Book', 'Active Author', '[{"name":{"display":"Active Author"}}]',
+            'B00ACTIVE', 'EBOK', 'Publisher', 'en', 50.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # 2. vocab.db has lookups for Active Book AND Deleted Book V
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER, profileid TEXT)")
+        v_cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        v_cur.execute("CREATE TABLE BOOK_INFO (id TEXT, asin TEXT, guid TEXT, lang TEXT, title TEXT, authors TEXT)")
+        v_cur.execute("CREATE TABLE DICTS (id TEXT, asin TEXT, langin TEXT, langout TEXT)")
+        v_cur.execute("INSERT INTO WORDS VALUES ('en:word1', 'en:word1', 'word1', 'word1', 0, 1600000000000, 'default')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00ACTIVE', 'B00ACTIVE', 'guid-active', 'en', 'Active Book', 'Active Author')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00DELETED', 'B00DELETED', 'guid-deleted', 'en', 'Deleted Vocab Book', 'Vocab Author')")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:word1', 'B00ACTIVE', 'd1', '100', 'Usage in active book.', 1600000000000)")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l2', 'en:word1', 'B00DELETED', 'd1', '200', 'Usage in deleted book.', 1600000000000)")
+        v_con.commit()
+        v_con.close()
+
+        # 3. My Clippings.txt has highlights for Active Book AND Deleted Book C
+        docs_dir = os.path.join(tmpdir, "documents")
+        os.makedirs(docs_dir, exist_ok=True)
+        clippings_path = os.path.join(docs_dir, "My Clippings.txt")
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write(
+                "Active Book (Active Author)\n- Your Highlight on page 10 | location 100 | Added on Friday, May 15, 2020\n\nActive quote.\n==========\n"
+                "Deleted Clippings Book (Clippings Author)\n- Your Highlight on page 20 | location 200 | Added on Friday, May 15, 2020\n\nDeleted book quote.\n==========\n"
+            )
+
+        books = build_from_ccdb(tmpdir)
+        # Should have 3 books: Active Book, Deleted Vocab Book, Deleted Clippings Book
+        assert len(books) == 3
+
+        by_title = {b["title"]: b for b in books}
+        assert "Active Book" in by_title
+        assert "Deleted Vocab Book" in by_title
+        assert "Deleted Clippings Book" in by_title
+
+        b_active = by_title["Active Book"]
+        assert b_active["on_device"] is True
+        assert b_active["clippings"] == 1
+        assert b_active["vocab_count"] == 1
+
+        b_vocab = by_title["Deleted Vocab Book"]
+        assert b_vocab["on_device"] is False
+        assert b_vocab["asin"] == "B00DELETED"
+        assert b_vocab["author"] == "Vocab Author"
+        assert b_vocab["vocab_count"] == 1
+        assert b_vocab["has_data"] is True
+
+        b_clip = by_title["Deleted Clippings Book"]
+        assert b_clip["on_device"] is False
+        assert b_clip["author"] == "Clippings Author"
+        assert b_clip["clippings"] == 1
+        assert len(b_clip["clippings_list"]) == 1
+        assert b_clip["has_data"] is True
+
 
 
 def test_build_plugin_zip():

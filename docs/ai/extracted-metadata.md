@@ -12,6 +12,8 @@ The build step generates a single, unified, machine-readable JSON structure at `
 {
   "totals": {
     "books": 531,
+    "on_device_books": 420,
+    "archived_books": 111,
     "with_sidecar": 119,
     "hours": 477.1,
     "words": 5810409,
@@ -24,6 +26,7 @@ The build step generates a single, unified, machine-readable JSON structure at `
     "fm_aggregate": null,
     "avg_wpm": 203
   },
+
   "vocabulary": {
     "stats": {
       "total_words": 142,
@@ -75,8 +78,9 @@ Each object in the `books` array contains:
 * `watermark` *(string | null)*: Lending or DRM watermark tag (`p_watermark`).
 * `mimeType` *(string | null)*: MIME type (e.g. `application/x-mobipocket-ebook`).
 * `thumbnail` *(string | null)*: Relative path to cover thumbnail image (e.g. `thumbnails/thumbnail_B00..._EBOK_portrait.jpg`).
-* `location` *(string)*: Content path on device (e.g. `/mnt/us/documents/...`).
+* `location` *(string | null)*: Content path on device (e.g. `/mnt/us/documents/...`).
 * `isArchived` *(int | null)*: Archive state (`p_isArchived`).
+* `on_device` *(bool)*: `true` if book is currently on Kindle device, `false` if archived / deleted from device.
 * `series` *(object | null)*: `{ label, name, seriesId }`.
 
 ### Reading Status & Reading State

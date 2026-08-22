@@ -171,3 +171,136 @@ def test_dashboard_build_integration(monkeypatch):
         assert data["books"][0]["read_status"] == "reading"
         assert data["books"][0]["readState"] == 1
         assert data["books"][0]["percentFinished"] == 75.0
+        assert data["books"][0]["on_device"] is True
+
+
+def test_dashboard_build_persistent_archive_retention(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rd_dir = os.path.join(repo_root, "reader-dashboard")
+        if rd_dir not in sys.path:
+            sys.path.insert(0, rd_dir)
+        import dashboard
+
+        web_dir = os.path.join(tmpdir, "web")
+        db_path = os.path.join(tmpdir, "cc.db")
+        clippings_path = os.path.join(tmpdir, "My Clippings.txt")
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        fmcache_path = os.path.join(tmpdir, "fmcache.db")
+
+        monkeypatch.setattr(dashboard, "CACHE", tmpdir)
+        monkeypatch.setattr(dashboard, "DB_PATH", db_path)
+        monkeypatch.setattr(dashboard, "FMCACHE_PATH", fmcache_path)
+        monkeypatch.setattr(dashboard, "VOCAB_PATH", vocab_path)
+        monkeypatch.setattr(dashboard, "CLIPPINGS_PATH", clippings_path)
+        monkeypatch.setattr(dashboard, "THUMBNAILS_CACHE", os.path.join(tmpdir, "thumbnails"))
+        monkeypatch.setattr(dashboard, "WEB", web_dir)
+
+        # -------------------------------------------------------------
+        # Step 1: Initial state with 2 books in cc.db (Book A and Book B)
+        # -------------------------------------------------------------
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("CREATE TABLE Series (d_seriesId TEXT, d_itemCdeKey TEXT, d_itemPosition REAL, d_itemPositionLabel TEXT, d_itemType TEXT)")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Book1.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w1', 'guid-1', 'application/x-mobipocket-ebook',
+            'Book One', 'Author One', '[{"name":{"display":"Author One"}}]',
+            'B00BOOK1', 'EBOK', 'Pub1', 'en', 100.0, 2, 0
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-2', 'Entry:Item', '/mnt/us/documents/Book2.azw3',
+            1600005000, 1599005000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w2', 'guid-2', 'application/x-mobipocket-ebook',
+            'Book Two', 'Author Two', '[{"name":{"display":"Author Two"}}]',
+            'B00BOOK2', 'EBOK', 'Pub2', 'en', 50.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # Build 1
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d1 = json.load(f)
+        assert d1["totals"]["books"] == 2
+        assert d1["totals"]["on_device_books"] == 2
+
+        # -------------------------------------------------------------
+        # Step 2: Book Two is deleted from cc.db on Kindle.
+        # But My Clippings.txt contains highlights for Book Two and Book Three!
+        # -------------------------------------------------------------
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("DELETE FROM Entries WHERE p_cdeKey='B00BOOK2'")
+        con.commit()
+        con.close()
+
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write(
+                "Book Two (Author Two)\n- Your Highlight on page 50 | location 500 | Added on Friday, May 15, 2020\n\nHighlight from deleted Book Two\n==========\n"
+                "Book Three (Author Three)\n- Your Highlight on page 10 | location 100 | Added on Friday, May 15, 2020\n\nHighlight from Book Three\n==========\n"
+            )
+
+        # Build 2 (resync simulation)
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d2 = json.load(f)
+
+        # Totals must retain deleted books
+        assert d2["totals"]["books"] == 3  # Book 1 (active) + Book 2 (deleted) + Book 3 (synthetic from clippings)
+        assert d2["totals"]["on_device_books"] == 1
+        assert d2["totals"]["archived_books"] == 2
+
+        books_by_title = {b["title"]: b for b in d2["books"]}
+        assert "Book One" in books_by_title
+        assert "Book Two" in books_by_title
+        assert "Book Three" in books_by_title
+
+        b1 = books_by_title["Book One"]
+        assert b1["on_device"] is True
+        assert b1["cdeKey"] == "B00BOOK1"
+
+        b2 = books_by_title["Book Two"]
+        assert b2["on_device"] is False  # Marked as deleted from device
+        assert b2["cdeKey"] == "B00BOOK2"
+        assert b2["author"] == "Author Two"
+        assert len(b2["clippings"]) == 1
+        assert b2["clippings"][0]["text"] == "Highlight from deleted Book Two"
+
+        b3 = books_by_title["Book Three"]
+        assert b3["on_device"] is False
+        assert b3["author"] == "Author Three"
+        assert len(b3["clippings"]) == 1
+

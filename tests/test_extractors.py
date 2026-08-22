@@ -78,6 +78,9 @@ def test_vocab_extraction():
         assert word_map["ephemeral"]["lookups"][0]["usage"] == "It was an ephemeral moment."
         assert "B00TEST1" in data["by_book"]
         assert len(data["by_book"]["B00TEST1"]) == 2
+        assert "books" in data
+        assert "B00TEST1" in data["books"]
+        assert data["books"]["B00TEST1"]["title"] == "Test Book Title"
     finally:
         if os.path.exists(db_path):
             os.remove(db_path)

@@ -212,6 +212,7 @@ function render(b){
         <h1>${esc(b.title)}</h1>
         <div class="sub">${esc(b.author)||''} ${b.series?'· Series: '+esc(b.series.name||b.series.label):''}
           · <span class="pill ${cls}">${lbl}</span>
+          ${b.on_device === false ? ' · <span class="pill muted">Archived (Not on Kindle)</span>' : ''}
           ${b.publicationDate ? ` · Published: ${esc(b.publicationDate)}` : ''}
         </div>
       </div>
@@ -250,7 +251,7 @@ function render(b){
     ${endActionsBlock(b)}
     ${fontBlock(r)}
 
-    <section class="block"><h2>Library metadata (cc.db)</h2><dl class="kv">${kvRows(b.cc_raw,{
+    <section class="block"><h2>Library metadata (cc.db)</h2><dl class="kv">${kvRows(b.cc_raw || {},{
       p_cdeKey:'CDE Key', p_cdeType:'Type', p_publisher:'Publisher', p_languages_0:'Language',
       p_publicationDate:'Published', p_percentFinished:'% (cc.db)',
       p_lastAccessedPosition:'Last position', p_contentSize:'Content size',
@@ -261,6 +262,7 @@ function render(b){
       <dt>Last access</dt><dd>${fmtDate(b.lastAccess)}</dd>
       ${b.addedDate ? `<dt>Added to Kindle</dt><dd>${fmtDate(b.addedDate)}</dd>` : ''}
     </dl></section>
+
 
     <section class="block"><h2>Raw data</h2>
       ${rawDump('azw3f (reading data)', f)}
