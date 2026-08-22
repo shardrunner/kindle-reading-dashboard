@@ -515,4 +515,122 @@ def test_dashboard_build_abandoned_status_for_deleted_reading_books(monkeypatch)
         assert books_by_title["Unfinished Book"]["on_device"] is False
 
 
+def test_dashboard_on_device_clippings_and_vocab_retention_when_pruned(monkeypatch):
+    """Test that on-device books retain clippings and vocabulary from archive.json when My Clippings.txt is pruned."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rd_dir = os.path.join(repo_root, "reader-dashboard")
+        if rd_dir not in sys.path:
+            sys.path.insert(0, rd_dir)
+        import dashboard
+
+        web_dir = os.path.join(tmpdir, "web")
+        db_path = os.path.join(tmpdir, "cc.db")
+        clippings_path = os.path.join(tmpdir, "My Clippings.txt")
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        fmcache_path = os.path.join(tmpdir, "fmcache.db")
+
+        monkeypatch.setattr(dashboard, "CACHE", tmpdir)
+        monkeypatch.setattr(dashboard, "DB_PATH", db_path)
+        monkeypatch.setattr(dashboard, "FMCACHE_PATH", fmcache_path)
+        monkeypatch.setattr(dashboard, "VOCAB_PATH", vocab_path)
+        monkeypatch.setattr(dashboard, "CLIPPINGS_PATH", clippings_path)
+        monkeypatch.setattr(dashboard, "THUMBNAILS_CACHE", os.path.join(tmpdir, "thumbnails"))
+        monkeypatch.setattr(dashboard, "WEB", web_dir)
+
+        # 1. Active on-device book in cc.db
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("CREATE TABLE Series (d_seriesId TEXT, d_itemCdeKey TEXT, d_itemPosition REAL, d_itemPositionLabel TEXT, d_itemType TEXT)")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-active', 'Entry:Item', '/mnt/us/documents/Active.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w1', 'guid-active', 'application/x-mobipocket-ebook',
+            'Active Book', 'Author Active', '[{"name":{"display":"Author Active"}}]',
+            'B00ACTIVE', 'EBOK', 'Pub1', 'en', 60.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # 2. Add initial clippings
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write(
+                "Active Book (Author Active)\n- Your Highlight on page 10 | location 100 | Added on Friday, May 15, 2020\n\nImportant highlight\n==========\n"
+            )
+
+        # 3. Add initial vocabulary
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER, profileid TEXT)")
+        v_cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        v_cur.execute("CREATE TABLE BOOK_INFO (id TEXT, asin TEXT, guid TEXT, lang TEXT, title TEXT, authors TEXT)")
+        v_cur.execute("CREATE TABLE DICTS (id TEXT, asin TEXT, langin TEXT, langout TEXT)")
+        v_cur.execute("INSERT INTO WORDS VALUES ('en:test', 'en:test', 'test', 'test', 0, 1600000000000, 'default')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00ACTIVE', 'B00ACTIVE', 'guid-active', 'en', 'Active Book', 'Author Active')")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:test', 'B00ACTIVE', 'd1', '100', 'Usage sentence.', 1600000000000)")
+        v_con.commit()
+        v_con.close()
+
+        # First build
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d1 = json.load(f)
+        b1 = d1["books"][0]
+        assert b1["on_device"] is True
+        assert len(b1["clippings"]) == 1
+        assert b1["clippings"][0]["text"] == "Important highlight"
+        assert len(b1["vocabulary"]) == 1
+
+        # 4. Prune clippings and vocab, but leave book in cc.db (on_device = True)
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write("")
+
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("DELETE FROM LOOKUPS")
+        v_con.commit()
+        v_con.close()
+
+        # Second build (pruned clippings & vocab)
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d2 = json.load(f)
+        b2 = d2["books"][0]
+        assert b2["on_device"] is True
+        assert len(b2["clippings"]) == 1, "Clippings should be preserved from archive.json when My Clippings.txt is pruned"
+        assert b2["clippings"][0]["text"] == "Important highlight"
+        assert len(b2["vocabulary"]) == 1, "Vocabulary should be preserved from archive.json when vocab.db is cleared"
+
+
+
 

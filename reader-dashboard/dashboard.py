@@ -663,7 +663,7 @@ def build():
 
         title = r.get("p_titles_0_nominal") or "(ללא כותרת)"
         norm_title = _norm(title)
-        book_vocab = vocab_data["by_book"].get(cde) or (vocab_data["by_book"].get(guid) if guid else []) or []
+        book_vocab = vocab_data["by_book"].get(cde) or (vocab_data["by_book"].get(guid) if guid else []) or vocab_data["by_title"].get(norm_title, []) or []
         book_clippings = clippings_data["by_title"].get(norm_title, [])
         book_thumb = thumbnails_map.get(cde) or (thumbnails_map.get(guid) if guid else None)
         book_telemetry = telemetry_data["books"].get(cde, {})
@@ -697,6 +697,10 @@ def build():
                 phl_data = archived_match["popular_highlights"]
             if not ea_data and archived_match.get("end_actions"):
                 ea_data = archived_match["end_actions"]
+            if not book_clippings and archived_match.get("clippings"):
+                book_clippings = archived_match["clippings"]
+            if not book_vocab and archived_match.get("vocabulary"):
+                book_vocab = archived_match["vocabulary"]
             if archived_match.get("read_status") == "read" and read_status != "reading":
                 read_status = "read"
 
