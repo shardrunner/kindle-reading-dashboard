@@ -602,12 +602,12 @@ def build():
         # modern read-state (fmcache) overrides legacy cc.db p_readState
         fm_rs = fm["read_state"].get(cde)            # 'READ' / 'UNREAD' / None
         dev_sessions = sorted(fm["sessions"].get(cde, []), key=lambda s: s["start"] or "")
-        rstate = r.get("p_readState")
-        if fm_rs == "READ" or rstate == 2:
+        pct_finished = r.get("p_percentFinished")
+        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 95.0):
             read_status = "read"
         elif fm_rs == "UNREAD":
             read_status = "unread"
-        elif rstate == 1:
+        elif rstate == 1 or (pct_finished is not None and pct_finished > 0.0):
             read_status = "reading"
         else:
             read_status = "unread"

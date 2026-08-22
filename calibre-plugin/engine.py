@@ -466,7 +466,7 @@ def build_from_ccdb(cache):
         fm_rs = fm["read_state"].get(cde)
         rstate = r.get("p_readState")
         pct_finished = r.get("p_percentFinished")
-        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 99.0):
+        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 95.0):
             status = "read"
         elif fm_rs == "UNREAD":
             status = "unread"
