@@ -24,28 +24,39 @@ def load_vocabulary(db_path: str) -> Dict[str, Any]:
     # Query books for metadata mapping
     books = {}
     try:
-        for r in cur.execute("SELECT * FROM BOOK_INFO"):
-            books[r["id"]] = {
-                "id": r["id"],
-                "asin": r["asin"] if "asin" in r.keys() else None,
-                "guid": r["guid"] if "guid" in r.keys() else None,
-                "lang": r["lang"] if "lang" in r.keys() else None,
-                "title": r["title"] if "title" in r.keys() else None,
-                "authors": r["authors"] if "authors" in r.keys() else None,
-            }
+        for row in cur.execute("SELECT * FROM BOOK_INFO"):
+            r = dict(row)
+            bid = r.get("id")
+            if bid:
+                books[bid] = {
+                    "id": bid,
+                    "asin": r.get("asin"),
+                    "guid": r.get("guid"),
+                    "lang": r.get("lang"),
+                    "title": r.get("title"),
+                    "authors": r.get("authors"),
+                }
     except sqlite3.Error:
         pass
 
     # Query dictionaries
     dicts = {}
     try:
-        for r in cur.execute("SELECT * FROM DICTS"):
-            dicts[r["id"]] = {
-                "id": r["id"],
-                "asin": r["asin"] if "asin" in r.keys() else None,
-                "langin": r["langin"] if "langin" in r.keys() else None,
-                "langout": r["langout"] if "langout" in r.keys() else None,
-            }
+        for tname in ("DICT_INFO", "DICTS"):
+            try:
+                for row in cur.execute(f"SELECT * FROM {tname}"):
+                    r = dict(row)
+                    did = r.get("id")
+                    if did:
+                        dicts[did] = {
+                            "id": did,
+                            "asin": r.get("asin"),
+                            "langin": r.get("langin"),
+                            "langout": r.get("langout"),
+                        }
+                break
+            except sqlite3.Error:
+                continue
     except sqlite3.Error:
         pass
 
@@ -56,20 +67,24 @@ def load_vocabulary(db_path: str) -> Dict[str, Any]:
     total_lookups = 0
 
     try:
-        for r in cur.execute("SELECT * FROM LOOKUPS ORDER BY timestamp ASC"):
-            b_info = books.get(r["book_key"], {})
+        for row in cur.execute("SELECT * FROM LOOKUPS ORDER BY timestamp ASC"):
+            r = dict(row)
+            word_key = r.get("word_key") or r.get("id")
+            book_key = r.get("book_key")
+            b_info = books.get(book_key, {}) if book_key else {}
             lookup_item = {
-                "id": r["id"],
-                "word_key": r["word_key"],
-                "book_key": r["book_key"],
+                "id": r.get("id"),
+                "word_key": word_key,
+                "book_key": book_key,
                 "book_asin": b_info.get("asin"),
                 "book_title": b_info.get("title"),
-                "dict_key": r["dict_key"] if "dict_key" in r.keys() else None,
-                "pos": r["pos"] if "pos" in r.keys() else None,
-                "usage": ((r["usage"] or "").strip()) if "usage" in r.keys() else "",
-                "timestamp": r["timestamp"],
+                "dict_key": r.get("dict_key"),
+                "pos": r.get("pos"),
+                "usage": (r.get("usage") or "").strip(),
+                "timestamp": r.get("timestamp"),
             }
-            lookups_by_word.setdefault(r["word_key"], []).append(lookup_item)
+            if word_key:
+                lookups_by_word.setdefault(word_key, []).append(lookup_item)
 
             # Map by book ID / ASIN / GUID
             book_asin = b_info.get("asin")
@@ -78,8 +93,8 @@ def load_vocabulary(db_path: str) -> Dict[str, Any]:
                 lookups_by_book.setdefault(book_asin, []).append(lookup_item)
             if book_guid and book_guid != book_asin:
                 lookups_by_book.setdefault(book_guid, []).append(lookup_item)
-            if r["book_key"] and r["book_key"] not in (book_asin, book_guid):
-                lookups_by_book.setdefault(r["book_key"], []).append(lookup_item)
+            if book_key and book_key not in (book_asin, book_guid):
+                lookups_by_book.setdefault(book_key, []).append(lookup_item)
 
             b_title = b_info.get("title")
             if b_title:
@@ -97,23 +112,25 @@ def load_vocabulary(db_path: str) -> Dict[str, Any]:
     learning = 0
 
     try:
-        for r in cur.execute("SELECT * FROM WORDS ORDER BY timestamp DESC"):
-            cat = r["category"] if ("category" in r.keys() and r["category"] is not None) else 0
+        for row in cur.execute("SELECT * FROM WORDS ORDER BY timestamp DESC"):
+            r = dict(row)
+            word_key = r.get("id") or r.get("word_key")
+            cat = r.get("category") or 0
             is_mastered = (cat >= 100)
             if is_mastered:
                 mastered += 1
             else:
                 learning += 1
 
-            w_lookups = lookups_by_word.get(r["word_key"], [])
+            w_lookups = lookups_by_word.get(word_key, []) if word_key else []
             words_list.append({
-                "id": r["id"],
-                "word_key": r["word_key"],
-                "word": r["word"],
-                "stem": r["stem"] if "stem" in r.keys() else r["word"],
+                "id": r.get("id"),
+                "word_key": word_key,
+                "word": r.get("word") or "",
+                "stem": r.get("stem") or r.get("word") or "",
                 "category": cat,
                 "status": "mastered" if is_mastered else "learning",
-                "timestamp": r["timestamp"],
+                "timestamp": r.get("timestamp"),
                 "lookup_count": len(w_lookups),
                 "lookups": w_lookups,
             })
