@@ -109,9 +109,10 @@ def _stats_from_timer(tm, bi):
     out["wpm_overall"] = round(tw / mins) if mins else 0
     ac = tm.get("averageCalculator") or {}
     dists = ac.get("normalDistributions") or []
-    s = sum(d.get("sum", 0) for d in dists if isinstance(d, dict))
-    n = sum(d.get("count", 0) for d in dists if isinstance(d, dict))
-    out["wpm_reading"] = round(s / n) if n else out["wpm_overall"]
+    if dists and isinstance(dists[0], dict) and dists[0].get("count", 0) > 0:
+        out["wpm_reading"] = round(dists[0]["sum"] / dists[0]["count"])
+    else:
+        out["wpm_reading"] = out["wpm_overall"]
     if isinstance(bi, dict):
         out["book_words"] = bi.get("numberOfWords", 0)
     return out
