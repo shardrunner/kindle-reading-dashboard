@@ -1,0 +1,93 @@
+import json
+import os
+import sqlite3
+import tempfile
+import pytest
+from kindle_reading_dashboard.vocab import load_vocabulary
+from kindle_reading_dashboard.clippings import parse_clippings
+from kindle_reading_dashboard.xray import parse_xray, parse_phl, parse_end_actions
+from kindle_reading_dashboard.timer_stats import compute_timer_stats
+from kindle_reading_dashboard.telemetry import parse_fmcache_telemetry
+
+
+def test_end_to_end_metadata_integration():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create cc.db
+        db_path = os.path.join(tmpdir, "cc.db")
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("""
+        CREATE TABLE Series (
+            d_seriesId TEXT,
+            d_itemCdeKey TEXT,
+            d_itemPosition REAL,
+            d_itemPositionLabel TEXT,
+            d_itemType TEXT
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Test Book.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'watermark-test', 'guid-test', 'application/x-mobipocket-ebook',
+            'Test Book', 'Orwell, George', '[{"name":{"display":"George Orwell"}}]',
+            'B00TEST1', 'EBOK', 'Penguin', 'en', 75.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # Create vocab.db
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER, profileid TEXT)")
+        v_cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        v_cur.execute("CREATE TABLE BOOK_INFO (id TEXT, asin TEXT, guid TEXT, lang TEXT, title TEXT, authors TEXT)")
+        v_cur.execute("CREATE TABLE DICTS (id TEXT, asin TEXT, langin TEXT, langout TEXT)")
+        v_cur.execute("INSERT INTO WORDS VALUES ('en:test', 'en:test', 'test', 'test', 0, 1600000000000, 'default')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00TEST1', 'B00TEST1', 'guid-test', 'en', 'Test Book', 'George Orwell')")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:test', 'B00TEST1', 'd1', '100', 'This is a test sentence.', 1600000000000)")
+        v_con.commit()
+        v_con.close()
+
+        # Create My Clippings.txt
+        docs_dir = os.path.join(tmpdir, "documents")
+        os.makedirs(docs_dir, exist_ok=True)
+        clippings_path = os.path.join(docs_dir, "My Clippings.txt")
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write("Test Book (George Orwell)\n- Your Highlight on page 10 | location 100-105 | Added on Friday, May 15, 2020\n\nA highlight quote.\n==========\n")
+
+        # Test parsers directly on these files
+        vocab = load_vocabulary(vocab_path)
+        assert vocab["stats"]["total_words"] == 1
+        assert "B00TEST1" in vocab["by_book"]
+
+        clippings = parse_clippings(clippings_path)
+        assert clippings["stats"]["total_clippings"] == 1
+        assert "testbook" in clippings["by_title"]

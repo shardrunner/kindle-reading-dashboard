@@ -37,17 +37,30 @@ ROOT = os.path.dirname(HERE)
 CACHE = os.path.join(HERE, "cache", KINDLE_NAME)
 WEB = os.path.join(HERE, "web")
 KRDS_DIR = os.path.join(ROOT, "reading-metadata", "scripts")
+SRC_DIR = os.path.join(ROOT, "src")
 DB_PATH = os.path.join(CACHE, "cc.db")
 FMCACHE_PATH = os.path.join(CACHE, "fmcache.db")
+VOCAB_PATH = os.path.join(CACHE, "vocab.db")
 DOCS_CACHE = os.path.join(CACHE, "documents")
+CLIPPINGS_PATH = os.path.join(DOCS_CACHE, "My Clippings.txt")
+THUMBNAILS_CACHE = os.path.join(CACHE, "thumbnails")
 REMOTE_DOCS = "/mnt/us/documents"
 
-# KRDS sidecar extensions, by container format: AZW3, KFX, legacy MOBI.
+# KRDS sidecar extensions, by container format: AZW3, KFX, legacy MOBI, and extra sidecars (X-Ray, End Actions, Popular Highlights).
 # METRICS_* hold timer.model / book.info.store / page.history.store,
 # READER_* hold annotations / font.prefs / apnx.key.
 METRICS_EXTS = (".azw3f", ".yjf", ".mbs")
 READER_EXTS = (".azw3r", ".yjr", ".mbp1")
-SIDECAR_EXTS = METRICS_EXTS + READER_EXTS
+EXTRA_SIDECAR_EXTS = (".xray", ".asc", ".phl", ".ea", ".eal", ".pdr", ".apnx")
+SIDECAR_EXTS = METRICS_EXTS + READER_EXTS + EXTRA_SIDECAR_EXTS
+
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+from kindle_reading_dashboard.vocab import load_vocabulary  # noqa: E402
+from kindle_reading_dashboard.clippings import parse_clippings  # noqa: E402
+from kindle_reading_dashboard.xray import parse_xray, parse_phl, parse_end_actions  # noqa: E402
+from kindle_reading_dashboard.timer_stats import compute_timer_stats  # noqa: E402
+from kindle_reading_dashboard.telemetry import parse_fmcache_telemetry  # noqa: E402
 
 sys.path.insert(0, KRDS_DIR)
 import krds  # noqa: E402  (the patched parser)
@@ -125,7 +138,40 @@ def sync_ssh():
             print("fmcache.db (%d bytes)" % len(fm))
     except Exception as e:
         print("fmcache.db skipped (%s)" % e)
-    # 2) every sidecar under documents
+    # 1c) Vocabulary Builder DB (looked-up words and sentences)
+    try:
+        vdb = _ssh_read(c, "/mnt/us/system/vocabulary/vocab.db")
+        if vdb:
+            with open(VOCAB_PATH, "wb") as f:
+                f.write(vdb)
+            print("vocab.db (%d bytes)" % len(vdb))
+    except Exception as e:
+        print("vocab.db skipped (%s)" % e)
+    # 1d) My Clippings.txt (universal highlights, notes, bookmarks)
+    try:
+        clip = _ssh_read(c, "/mnt/us/documents/My Clippings.txt")
+        if clip:
+            os.makedirs(DOCS_CACHE, exist_ok=True)
+            with open(CLIPPINGS_PATH, "wb") as f:
+                f.write(clip)
+            print("My Clippings.txt (%d bytes)" % len(clip))
+    except Exception as e:
+        print("My Clippings.txt skipped (%s)" % e)
+    # 1e) Cover thumbnails
+    try:
+        os.makedirs(THUMBNAILS_CACHE, exist_ok=True)
+        _in, out, _e = c.exec_command("find /mnt/us/system/thumbnails -type f -name '*.jpg'")
+        t_files = [l for l in out.read().decode("utf-8", "replace").splitlines() if l.strip()]
+        if t_files:
+            for r_thumb in t_files:
+                t_data = _ssh_read(c, r_thumb)
+                if t_data:
+                    with open(os.path.join(THUMBNAILS_CACHE, posixpath.basename(r_thumb)), "wb") as f:
+                        f.write(t_data)
+            print("synced %d cover thumbnails" % len(t_files))
+    except Exception as e:
+        print("thumbnails skipped (%s)" % e)
+    # 2) every sidecar under documents (metrics, reader, xray, phl, ea, apnx)
     find_expr = " -o ".join("-name '*%s'" % ext for ext in SIDECAR_EXTS)
     _in, out, _e = c.exec_command(
         "find '%s' \\( %s \\)" % (REMOTE_DOCS, find_expr))
@@ -161,8 +207,9 @@ def sync_local(docs):
     """Mirror cc.db + sidecars from a locally-mounted Kindle (e.g. D:/documents)."""
     import shutil
     os.makedirs(DOCS_CACHE, exist_ok=True)
-    # cc.db: try the mount root's /system or var? On USB mass-storage cc.db is NOT
-    # exposed, so allow a pre-pulled cache/cc.db to stand. Only sidecars come from USB.
+    root = os.path.dirname(os.path.normpath(docs))
+
+    # sidecars
     n = 0
     for pat in ["**/*" + ext for ext in SIDECAR_EXTS]:
         for src in glob.glob(os.path.join(docs, pat), recursive=True):
@@ -172,6 +219,35 @@ def sync_local(docs):
             shutil.copy2(src, dst)
             n += 1
     print("copied %d sidecars from %s" % (n, docs))
+
+    # vocab.db
+    vocab_src = os.path.join(root, "system", "vocabulary", "vocab.db")
+    if os.path.isfile(vocab_src):
+        shutil.copy2(vocab_src, VOCAB_PATH)
+        print("copied vocab.db")
+
+    # My Clippings.txt
+    clip_src = os.path.join(docs, "My Clippings.txt")
+    if os.path.isfile(clip_src):
+        shutil.copy2(clip_src, CLIPPINGS_PATH)
+        print("copied My Clippings.txt")
+
+    # thumbnails
+    thumb_dir = os.path.join(root, "system", "thumbnails")
+    if os.path.isdir(thumb_dir):
+        os.makedirs(THUMBNAILS_CACHE, exist_ok=True)
+        t_count = 0
+        for f in os.listdir(thumb_dir):
+            if f.lower().endswith((".jpg", ".jpeg", ".png")):
+                shutil.copy2(os.path.join(thumb_dir, f), os.path.join(THUMBNAILS_CACHE, f))
+                t_count += 1
+        print("copied %d thumbnails" % t_count)
+
+    # fmcache / cc.db if present on USB partition
+    for src, dst in ((os.path.join(root, "cc.db"), DB_PATH),
+                     (os.path.join(root, "system", "fmcache", "fmcache.db"), FMCACHE_PATH)):
+        if os.path.isfile(src):
+            shutil.copy2(src, dst)
 
     # assemble text for annotated books straight from the local .azw3 files
     if ASSEMBLE_AZW3:
@@ -430,6 +506,19 @@ def build():
     if not os.path.exists(DB_PATH):
         sys.exit("cc.db not found in cache. Run 'sync' first.")
     fm = load_fmcache()
+    vocab_data = load_vocabulary(VOCAB_PATH)
+    clippings_data = parse_clippings(CLIPPINGS_PATH)
+    telemetry_data = parse_fmcache_telemetry(FMCACHE_PATH)
+
+    # Scan available cover thumbnails
+    thumbnails_map = {}
+    if os.path.isdir(THUMBNAILS_CACHE):
+        for f in os.listdir(THUMBNAILS_CACHE):
+            if f.lower().endswith((".jpg", ".jpeg", ".png")):
+                thumbnails_map[f] = "thumbnails/%s" % f
+                parts = f.split("_")
+                if len(parts) >= 2:
+                    thumbnails_map[parts[1]] = "thumbnails/%s" % f
 
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -464,6 +553,9 @@ def build():
         loc = r.get("p_location") or ""
         # locate sidecars: <loc minus ext>.sdr/  under the cache
         sidecar = {"azw3f": None, "azw3r": None}
+        xray_data = {}
+        phl_data = []
+        ea_data = {}
         sdr_local = None
         if loc.startswith("/mnt/us/"):
             rel = loc[len("/mnt/us/"):]              # documents/.../book.azw3
@@ -477,12 +569,18 @@ def build():
                         sidecar["azw3f"] = decode_sidecar(p)
                     elif f.endswith(READER_EXTS):
                         sidecar["azw3r"] = decode_sidecar(p)
+                    elif f.endswith((".xray", ".asc")) and not xray_data.get("characters"):
+                        xray_data = parse_xray(p)
+                    elif f.endswith(".phl") and not phl_data:
+                        phl_data = parse_phl(p)
+                    elif f.endswith((".ea", ".eal")) and not ea_data:
+                        ea_data = parse_end_actions(p)
 
         azw3f = sidecar["azw3f"] or {}
         azw3r = sidecar["azw3r"] or {}
         tm = azw3f.get("timer.model")
         bi = azw3f.get("book.info.store")
-        stats = _stats_from_timer(tm, bi)
+        stats = compute_timer_stats(tm, bi)
 
         # annotations (+ the highlighted text itself, if the book was assembled)
         assembled = load_assembled(sdr_local)
@@ -499,6 +597,7 @@ def build():
                             annots.append({"type": cls.split(".")[-1], **it})
 
         cde = r.get("p_cdeKey")
+        guid = r.get("p_guid")
         ser = series_of.get(cde)
         # modern read-state (fmcache) overrides legacy cc.db p_readState
         fm_rs = fm["read_state"].get(cde)            # 'READ' / 'UNREAD' / None
@@ -512,19 +611,40 @@ def build():
             read_status = "reading"
         else:
             read_status = "unread"
+
+        title = r.get("p_titles_0_nominal") or "(ללא כותרת)"
+        norm_title = "".join(ch for ch in title.lower() if ch.isalnum())
+        book_vocab = vocab_data["by_book"].get(cde) or (vocab_data["by_book"].get(guid) if guid else []) or []
+        book_clippings = clippings_data["by_title"].get(norm_title, [])
+        book_thumb = thumbnails_map.get(cde) or (thumbnails_map.get(guid) if guid else None)
+        book_telemetry = telemetry_data["books"].get(cde, {})
+
         book = {
             "uuid": r.get("p_uuid"),
-            "title": r.get("p_titles_0_nominal") or "(ללא כותרת)",
+            "title": title,
             "author": _author(r),
             "cdeKey": cde,
             "cdeType": r.get("p_cdeType"),
+            "guid": guid,
             "publisher": r.get("p_publisher"),
             "language": r.get("p_languages_0"),
+            "publicationDate": r.get("p_publicationDate"),
+            "addedDate": r.get("p_modificationTime"),
+            "originType": r.get("p_originType"),
+            "isDRMProtected": bool(r.get("p_isDRMProtected")),
+            "isIndexed": bool(r.get("p_contentIndexedState") == 1),
+            "diskUsage": r.get("p_diskUsage"),
+            "contentSize": r.get("p_contentSize"),
+            "watermark": r.get("p_watermark"),
+            "mimeType": r.get("p_mimeType"),
+            "thumbnail": book_thumb,
             "percentFinished": r.get("p_percentFinished"),
             "readState": r.get("p_readState"),
             "read_status": read_status,          # read / reading / unread (fmcache-aware)
             "fm_read_state": fm_rs,              # READ / UNREAD / None (modern mark)
+            "dictionary_override": azw3r.get("dictionary"),
             "device_sessions": dev_sessions,     # from fmcache reading_sessions
+            "telemetry": book_telemetry,
             "fmcache_raw": {                     # raw data from the new DB (fmcache)
                 "read_state": fm_rs,
                 "reading_sessions": dev_sessions,
@@ -533,7 +653,6 @@ def build():
             "lastAccess": r.get("p_lastAccess"),
             "location": loc,
             "isArchived": r.get("p_isArchived"),
-            "contentSize": r.get("p_contentSize"),
             "series": {
                 "label": ser["label"] if ser else None,
                 "name": series_name.get(ser["seriesId"]) if ser else None,
@@ -541,6 +660,11 @@ def build():
             } if ser else None,
             "stats": stats,
             "annotations": annots,
+            "vocabulary": book_vocab,
+            "clippings": book_clippings,
+            "xray": xray_data if (xray_data.get("characters") or xray_data.get("topics")) else None,
+            "popular_highlights": phl_data if phl_data else None,
+            "end_actions": ea_data if ea_data else None,
             "has_sidecar": bool(tm or azw3r),
             # raw blobs for the detail page
             "cc_raw": {k: v for k, v in r.items() if v is not None},
@@ -560,18 +684,37 @@ def build():
         "annotations": sum(len(b["annotations"]) for b in books),
         "read": sum(1 for b in books if b["read_status"] == "read"),
         "reading": sum(1 for b in books if b["read_status"] == "reading"),
+        "vocabulary_words": vocab_data["stats"]["total_words"],
+        "vocabulary_lookups": vocab_data["stats"]["total_lookups"],
+        "clippings_count": clippings_data["stats"]["total_clippings"],
         "fm_aggregate": fm["aggregate"],   # account-wide {read, manual_unread, unknown}
     }
     tmin = sum((b["stats"].get("minutes") or 0) for b in books)
     twords = totals["words"]
     totals["avg_wpm"] = round(twords / tmin) if tmin else 0
 
-    out = {"totals": totals, "books": books}
+    out = {
+        "totals": totals,
+        "vocabulary": {
+            "stats": vocab_data["stats"],
+            "words": vocab_data["words"],
+        },
+        "clippings": {
+            "stats": clippings_data["stats"],
+            "clippings": clippings_data["clippings"],
+        },
+        "telemetry": {
+            "aggregate": telemetry_data.get("aggregate"),
+            "total_books_with_events": len(telemetry_data.get("books", {})),
+        },
+        "books": books,
+    }
     with open(os.path.join(WEB, "library.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
     con.close()
-    print("built library.json: %d books, %d with reading data, %.1f h, %d words"
-          % (totals["books"], totals["with_sidecar"], totals["hours"], totals["words"]))
+    print("built library.json: %d books, %d with reading data, %.1f h, %d words, %d vocab words, %d clippings"
+          % (totals["books"], totals["with_sidecar"], totals["hours"], totals["words"],
+             totals["vocabulary_words"], totals["clippings_count"]))
 
 
 # --------------------------------------------------------------------------- #
@@ -590,6 +733,26 @@ class Handler(SimpleHTTPRequestHandler):
         # never cache HTML/JS/JSON so edits + rebuilds show on a plain refresh
         self.send_header("Cache-Control", "no-store, max-age=0")
         super().end_headers()
+
+    def do_GET(self):
+        # Allow serving thumbnails from THUMBNAILS_CACHE
+        if self.path.startswith("/thumbnails/"):
+            thumb_name = posixpath.basename(self.path.split("?")[0])
+            thumb_file = os.path.join(THUMBNAILS_CACHE, thumb_name)
+            if os.path.isfile(thumb_file):
+                try:
+                    with open(thumb_file, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except OSError:
+                    pass
+        super().do_GET()
 
     def do_POST(self):
         if self.path.rstrip("/") == "/api/refresh":

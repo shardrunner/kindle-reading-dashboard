@@ -31,13 +31,18 @@ The Kindle keeps several independent on-device stores. This toolkit reads all of
 | Data | Source file (on device) | Format | Notes |
 |------|--------------------------|--------|-------|
 | Title, author, series, % progress, legacy read-state | `/var/local/cc.db` | SQLite | The "Content Catalog" library DB. See [docs/cc-db-schema.md](docs/cc-db-schema.md). |
-| **Reading time + pace (WPM)** | `<book>.sdr/*.azw3f` → `timer.model` | KRDS (binary) | The native reader records reading time locally. See [docs/KRDS-format.md](docs/KRDS-format.md). |
+| **Reading time + pace (WPM)** | `<book>.sdr/*.azw3f` → `timer.model` | KRDS (binary) | Native reader reading time, speed variance, outliers. See [docs/KRDS-format.md](docs/KRDS-format.md). |
 | Total words in book | `*.azw3f` → `book.info.store` | KRDS | |
 | Page-turn history / timeline | `*.azw3f` → `page.history.store` | KRDS | Sparse on FW 5.18.x (often one record/book). |
 | First/last read position | `*.azw3f`/`*.azw3r` → `lpr`/`fpr` | KRDS | |
 | Highlights / notes / bookmarks | `<book>.sdr/*.azw3r` → `annotation.cache.object` | KRDS | Positions only; join with the book text to get the words — see [docs/highlights.md](docs/highlights.md) + [azw3text/](azw3text/). |
 | Font / margins / display prefs | `*.azw3r` → `font.prefs` | KRDS | |
 | Printed page mapping | `*.azw3r` → `apnx.key.oPNToPosition` | KRDS | Index = printed page → starting position. |
+| **Vocabulary Builder lookups** | `/mnt/us/system/vocabulary/vocab.db` | SQLite | Looked-up words, stems, dictionary used, and full context sentences. |
+| **Universal Clippings Log** | `/mnt/us/documents/My Clippings.txt` | Text | Formatted highlights, notes, and bookmarks with full text across all formats. |
+| **X-Ray / End Actions / Popular Highlights** | `<book>.sdr/*.xray`, `*.phl`, `*.ea` | SQLite / JSON | Characters, occurrence maps, topics, Goodreads ratings, recommendations. |
+| **Cover Thumbnails** | `/mnt/us/system/thumbnails/` | JPEG | Book cover thumbnail artwork for shelf display. |
+| **Modern "Mark as Read"** + device reading sessions | `/mnt/us/system/fmcache/fmcache.db` | SQLite (fast-metrics) | Modern read-state marks, open/close events, and sessions. See [docs/read-state-storage.md](docs/read-state-storage.md). |
 
 The sidecar extensions above are the **AZW3** ones. The same KRDS structures are
 written for the other container formats, and every tool here reads all of them:
@@ -50,7 +55,6 @@ written for the other container formats, and every tool here reads all of them:
 
 Note: [azw3text/](azw3text/) resolves highlight *text* for AZW3 only — it needs an
 unencrypted `.azw3` to join positions against. KFX/MOBI highlights export as positions.
-| **Modern "Mark as Read"** + device reading sessions | `/mnt/us/system/fmcache/fmcache.db` | SQLite (fast-metrics) | The new app keeps read-state here + the cloud, NOT in `cc.db`. See [docs/read-state-storage.md](docs/read-state-storage.md). |
 
 The `.sdr` "sidecar" folders live next to each book under `/mnt/us/documents/<author>/<title>.sdr/`.
 
@@ -160,6 +164,9 @@ python reading-metadata/scripts/krds.py <sidecar>             # decode one sidec
 python reading-metadata/scripts/reading_stats.py D:/documents # per-book time + pace table + CSV
 python reading-metadata/scripts/page_history.py D:/documents  # reading sessions / timeline
 python reading-metadata/scripts/export_annotations.py D:/documents  # highlights/notes -> CSV
+python reading-metadata/scripts/export_vocab.py D:/           # Vocabulary Builder words/lookups -> CSV
+python reading-metadata/scripts/export_clippings.py D:/documents # My Clippings.txt -> CSV
+python reading-metadata/scripts/export_xray.py D:/documents   # X-Ray characters/topics -> JSON
 python reading-metadata/scripts/dump_sidecars.py D:/documents # decode every sidecar to JSON
 ```
 
