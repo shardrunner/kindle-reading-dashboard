@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from calibre.gui2 import error_dialog, info_dialog
+from calibre.gui2 import error_dialog, get_icons, info_dialog
 from calibre.gui2.actions import InterfaceAction
 from calibre.gui2.threaded_jobs import ThreadedJob
 

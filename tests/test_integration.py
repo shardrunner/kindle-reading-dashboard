@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import pytest
 from kindle_reading_dashboard.vocab import load_vocabulary
@@ -91,3 +92,82 @@ def test_end_to_end_metadata_integration():
         clippings = parse_clippings(clippings_path)
         assert clippings["stats"]["total_clippings"] == 1
         assert "testbook" in clippings["by_title"]
+
+
+def test_dashboard_build_integration(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = os.path.join(tmpdir, "cc.db")
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("""
+        CREATE TABLE Series (
+            d_seriesId TEXT,
+            d_itemCdeKey TEXT,
+            d_itemPosition REAL,
+            d_itemPositionLabel TEXT,
+            d_itemType TEXT
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Test Book.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'watermark-test', 'guid-test', 'application/x-mobipocket-ebook',
+            'Test Book', 'Orwell, George', '[{"name":{"display":"George Orwell"}}]',
+            'B00TEST1', 'EBOK', 'Penguin', 'en', 75.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # Import dashboard
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rd_dir = os.path.join(repo_root, "reader-dashboard")
+        if rd_dir not in sys.path:
+            sys.path.insert(0, rd_dir)
+        import dashboard
+
+        web_dir = os.path.join(tmpdir, "web")
+        monkeypatch.setattr(dashboard, "CACHE", tmpdir)
+        monkeypatch.setattr(dashboard, "DB_PATH", db_path)
+        monkeypatch.setattr(dashboard, "FMCACHE_PATH", os.path.join(tmpdir, "fmcache.db"))
+        monkeypatch.setattr(dashboard, "VOCAB_PATH", os.path.join(tmpdir, "vocab.db"))
+        monkeypatch.setattr(dashboard, "CLIPPINGS_PATH", os.path.join(tmpdir, "clippings.txt"))
+        monkeypatch.setattr(dashboard, "THUMBNAILS_CACHE", os.path.join(tmpdir, "thumbnails"))
+        monkeypatch.setattr(dashboard, "WEB", web_dir)
+
+        dashboard.build()
+
+        lib_file = os.path.join(web_dir, "library.json")
+        assert os.path.isfile(lib_file)
+        with open(lib_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        assert data["totals"]["books"] == 1
+        assert data["books"][0]["read_status"] == "reading"
+        assert data["books"][0]["readState"] == 1
+        assert data["books"][0]["percentFinished"] == 75.0
