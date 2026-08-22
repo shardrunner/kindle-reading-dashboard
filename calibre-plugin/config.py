@@ -3,22 +3,25 @@
 from calibre.utils.config import JSONConfig
 
 try:
-    from qt.core import (QWidget, QVBoxLayout, QFormLayout, QLineEdit, QComboBox,
+    from qt.core import (QWidget, QVBoxLayout, QFormLayout, QLineEdit,
                          QLabel, QPushButton, QGroupBox, QGridLayout, QCheckBox,
                          QScrollArea)
 except ImportError:  # very old calibre
-    from PyQt5.Qt import (QWidget, QVBoxLayout, QFormLayout, QLineEdit, QComboBox,
+    from PyQt5.Qt import (QWidget, QVBoxLayout, QFormLayout, QLineEdit,
                           QLabel, QPushButton, QGroupBox, QGridLayout, QCheckBox,
                           QScrollArea)
 
-from calibre_plugins.kindle_reading.fields import (
-    FIELDS, FIELD_LABEL, FIELD_DT, DEFAULT_COL, DEFAULT_ON)
+try:
+    from calibre_plugins.kindle_reading.fields import (
+        FIELDS, FIELD_LABEL, FIELD_DT, DEFAULT_COL, DEFAULT_ON)
+except (ImportError, ModuleNotFoundError):
+    from fields import (
+        FIELDS, FIELD_LABEL, FIELD_DT, DEFAULT_COL, DEFAULT_ON)
 
 # stored under the calibre config dir as plugins/kindle_reading.json
 prefs = JSONConfig("plugins/kindle_reading")
 
-prefs.defaults["source"] = "auto"          # auto | usb | ssh
-prefs.defaults["usb_documents"] = ""        # blank => auto from connected device
+prefs.defaults["source"] = "ssh"
 prefs.defaults["ssh_host"] = "192.168.15.244"
 prefs.defaults["ssh_user"] = "root"
 prefs.defaults["ssh_password"] = "kindle"
@@ -26,6 +29,7 @@ prefs.defaults["ssh_key"] = ""              # private-key path (optional)
 prefs.defaults["dashboard_py"] = ""         # path to reader-dashboard/dashboard.py
 prefs.defaults["match_by_title"] = True
 prefs.defaults["auto_on_connect"] = False   # import automatically when device connects
+prefs.defaults["sync_annotations"] = True   # write highlights to Calibre's native annotation database
 # per-field enable + column lookup name, keyed by field key
 prefs.defaults["field_on"] = dict(DEFAULT_ON)
 prefs.defaults["field_col"] = dict(DEFAULT_COL)
@@ -55,20 +59,8 @@ class ConfigWidget(QWidget):
         QWidget.__init__(self)
         v = QVBoxLayout(self)
 
-        # ---- source ----
-        src_box = QGroupBox("Data source")
-        sf = QFormLayout(src_box)
-        self.source = QComboBox()
-        self.source.addItems(["auto", "usb", "ssh"])
-        self.source.setCurrentText(prefs["source"])
-        sf.addRow("Source", self.source)
-        self.usb_documents = QLineEdit(prefs["usb_documents"])
-        self.usb_documents.setPlaceholderText("blank = auto-detect connected Kindle")
-        sf.addRow("USB documents folder", self.usb_documents)
-        v.addWidget(src_box)
-
         # ---- ssh ----
-        ssh_box = QGroupBox("SSH (usbnet) — only used when Source = ssh")
+        ssh_box = QGroupBox("SSH Connection (usbnet)")
         ef = QFormLayout(ssh_box)
         self.ssh_host = QLineEdit(prefs["ssh_host"])
         self.ssh_user = QLineEdit(prefs["ssh_user"])
@@ -105,12 +97,19 @@ class ConfigWidget(QWidget):
             grid.addWidget(e, i, 2)
         scroll.setWidget(inner)
         outer.addWidget(scroll)
+
         self.match_by_title = QCheckBox("Match books by title when ASIN is unavailable")
         self.match_by_title.setChecked(bool(prefs["match_by_title"]))
         outer.addWidget(self.match_by_title)
+
+        self.sync_annotations = QCheckBox("Sync highlights and notes to Calibre Annotations database")
+        self.sync_annotations.setChecked(bool(prefs["sync_annotations"]))
+        outer.addWidget(self.sync_annotations)
+
         self.auto_on_connect = QCheckBox("Import automatically when the Kindle connects")
         self.auto_on_connect.setChecked(bool(prefs["auto_on_connect"]))
         outer.addWidget(self.auto_on_connect)
+
         create = QPushButton("Create missing columns…")
         create.clicked.connect(self._create_columns)
         outer.addWidget(create)
@@ -158,14 +157,14 @@ class ConfigWidget(QWidget):
                         show=True)
 
     def save_settings(self):
-        prefs["source"] = self.source.currentText()
-        prefs["usb_documents"] = self.usb_documents.text().strip()
+        prefs["source"] = "ssh"
         prefs["ssh_host"] = self.ssh_host.text().strip()
         prefs["ssh_user"] = self.ssh_user.text().strip()
         prefs["ssh_password"] = self.ssh_password.text()
         prefs["ssh_key"] = self.ssh_key.text().strip()
         prefs["dashboard_py"] = self.dashboard_py.text().strip()
         prefs["match_by_title"] = bool(self.match_by_title.isChecked())
+        prefs["sync_annotations"] = bool(self.sync_annotations.isChecked())
         prefs["auto_on_connect"] = bool(self.auto_on_connect.isChecked())
         on, cols = {}, {}
         for key, *_ in FIELDS:

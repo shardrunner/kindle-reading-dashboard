@@ -1,0 +1,194 @@
+import os
+import sqlite3
+import sys
+import tempfile
+import zipfile
+import pytest
+
+# Add calibre-plugin directory to path for testing
+PLUGIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calibre-plugin")
+if PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, PLUGIN_DIR)
+
+import fields
+from fields import FIELDS, FIELD_KEYS, FIELD_LABEL, FIELD_DT, DEFAULT_COL, DEFAULT_ON
+from engine import _origin_label, _book_from_sidecars, build_from_ccdb
+import build
+
+
+def test_fields_definitions():
+    assert "wpm_std_dev" in FIELD_KEYS
+    assert "clippings" in FIELD_KEYS
+    assert "vocab_count" in FIELD_KEYS
+    assert "origin" in FIELD_KEYS
+    assert "hours" in FIELD_KEYS
+    assert "status" in FIELD_KEYS
+
+    assert FIELD_DT["wpm_std_dev"] == "int"
+    assert FIELD_DT["clippings"] == "int"
+    assert FIELD_DT["vocab_count"] == "int"
+    assert FIELD_DT["origin"] == "text"
+    assert DEFAULT_COL["wpm_std_dev"] == "#kwpmstddev"
+    assert DEFAULT_COL["clippings"] == "#kclippings"
+    assert DEFAULT_COL["vocab_count"] == "#kvocab"
+    assert DEFAULT_COL["origin"] == "#korigin"
+
+
+def test_origin_label():
+    assert _origin_label(0) == "Purchased"
+    assert _origin_label(21) == "Kindle Unlimited"
+    assert _origin_label(None) == "Sideloaded"
+    assert _origin_label(5) == "Type 5"
+
+
+def test_book_from_sidecars_data_mapping():
+    azw3f = {
+        "timer.model": {
+            "totalTime": 7200000,
+            "totalWords": 30000,
+            "totalPercent": 0.5,
+            "averageCalculator": {
+                "normalDistributions": [
+                    {"count": 10, "sum": 2500.0, "sumOfSquares": 650000.0}
+                ]
+            }
+        },
+        "book.info.store": {
+            "numberOfWords": 60000
+        }
+    }
+    azw3r = {
+        "annotation.cache.object": {
+            "annotation.personal.highlight": [{"pos": 100}, {"pos": 200}]
+        }
+    }
+    vocab_list = [{"word": "test"}]
+    clippings_list = [{"text": "A quote", "type": "highlight"}]
+
+    book = _book_from_sidecars(
+        azw3f, azw3r,
+        "Nineteen Eighty-Four", "George Orwell",
+        "B00TEST1", "guid-1", "reading",
+        0, vocab_list, clippings_list
+    )
+
+    assert book["title"] == "Nineteen Eighty-Four"
+    assert book["author"] == "George Orwell"
+    assert book["asin"] == "B00TEST1"
+    assert book["guid"] == "guid-1"
+    assert book["hours"] == 2.0
+    assert book["minutes"] == 120
+    assert book["words"] == 30000
+    assert book["book_words"] == 60000
+    assert book["progress"] == 50
+    assert book["annotations"] == 2
+    assert book["vocab_count"] == 1
+    assert book["clippings"] == 1
+    assert book["origin"] == "Purchased"
+    assert book["status"] == "reading"
+    assert book["wpm_std_dev"] is not None
+    assert book["has_data"] is True
+
+
+def test_build_from_ccdb_integration():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # 1. cc.db
+        db_path = os.path.join(tmpdir, "cc.db")
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-1', 'Entry:Item', '/mnt/us/documents/Test Book.azw3',
+            1600000000, 1599000000, '2020-01-01', 21, 0, 1024000, 1000000, 1,
+            'watermark-test', 'guid-test', 'application/x-mobipocket-ebook',
+            'Test Book', 'Orwell, George', '[{"name":{"display":"George Orwell"}}]',
+            'B00TEST1', 'EBOK', 'Penguin', 'en', 75.0, 1, 0
+        )""")
+        con.commit()
+        con.close()
+
+        # 2. vocab.db
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER, profileid TEXT)")
+        v_cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        v_cur.execute("CREATE TABLE BOOK_INFO (id TEXT, asin TEXT, guid TEXT, lang TEXT, title TEXT, authors TEXT)")
+        v_cur.execute("CREATE TABLE DICTS (id TEXT, asin TEXT, langin TEXT, langout TEXT)")
+        v_cur.execute("INSERT INTO WORDS VALUES ('en:test', 'en:test', 'test', 'test', 0, 1600000000000, 'default')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00TEST1', 'B00TEST1', 'guid-test', 'en', 'Test Book', 'George Orwell')")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:test', 'B00TEST1', 'd1', '100', 'This is a test sentence.', 1600000000000)")
+        v_con.commit()
+        v_con.close()
+
+        # 3. My Clippings.txt
+        docs_dir = os.path.join(tmpdir, "documents")
+        os.makedirs(docs_dir, exist_ok=True)
+        clippings_path = os.path.join(docs_dir, "My Clippings.txt")
+        with open(clippings_path, "w", encoding="utf-8") as f:
+            f.write("Test Book (George Orwell)\n- Your Highlight on page 10 | location 100-105 | Added on Friday, May 15, 2020\n\nA highlight quote.\n==========\n")
+
+        # 4. fmcache.db
+        fm_path = os.path.join(tmpdir, "fmcache.db")
+        fm_con = sqlite3.connect(fm_path)
+        fm_cur = fm_con.cursor()
+        fm_cur.execute("CREATE TABLE records (schema_name TEXT, record TEXT, created_timestamp INTEGER)")
+        fm_cur.execute("INSERT INTO records VALUES ('mar_content_readstate_update_success', '{\"updated_asin\":\"B00TEST1\",\"read_state\":\"READ\"}', 1600000000000)")
+        fm_con.commit()
+        fm_con.close()
+
+        books = build_from_ccdb(tmpdir)
+        assert len(books) == 1
+        b = books[0]
+        assert b["title"] == "Test Book"
+        assert b["asin"] == "B00TEST1"
+        assert b["status"] == "read"
+        assert b["origin"] == "Kindle Unlimited"
+        assert b["vocab_count"] == 1
+        assert b["clippings"] == 1
+        assert len(b["clippings_list"]) == 1
+
+
+def test_build_plugin_zip():
+    build.main()
+    zip_path = os.path.join(PLUGIN_DIR, "kindle_reading_dashboard.zip")
+    assert os.path.exists(zip_path)
+    with zipfile.ZipFile(zip_path, "r") as z:
+        names = z.namelist()
+        assert "__init__.py" in names
+        assert "plugin-import-name-kindle_reading.txt" in names
+        assert "engine.py" in names
+        assert "fields.py" in names
+        assert "config.py" in names
+        assert "ui.py" in names
+        assert "vocab.py" in names
+        assert "clippings.py" in names
+        assert "timer_stats.py" in names
+        assert "krds.py" in names

@@ -8,17 +8,21 @@ ui.py creates/writes only the enabled ones; engine.py fills every key.
 
 # key, label, calibre datatype, default lookup name, on-by-default
 FIELDS = [
-    ("hours",       "Reading hours",        "float",    "#kreadtime",   True),
-    ("minutes",     "Reading minutes",      "int",      "#kreadmin",    False),
-    ("wpm",         "Reading pace (WPM)",   "int",      "#kwpm",        True),
-    ("wpm_overall", "WPM incl. breaks",     "int",      "#kwpmall",     False),
-    ("progress",    "Progress %",           "int",      "#kprogress",   True),
-    ("page",        "Furthest page",        "text",     "#kpage",       True),
-    ("words",       "Words read",           "int",      "#kwords",      True),
-    ("book_words",  "Words in book",        "int",      "#kbookwords",  False),
-    ("annotations", "Highlights / notes",   "int",      "#kannots",     False),
-    ("status",      "Read status",          "text",     "#kreadstatus", True),
-    ("last_read",   "Last read",            "datetime", "#klastread",   False),
+    ("hours",       "Reading hours",                "float",    "#kreadtime",   True),
+    ("minutes",     "Reading minutes",              "int",      "#kreadmin",    False),
+    ("wpm",         "Reading pace (WPM)",           "int",      "#kwpm",        True),
+    ("wpm_overall", "WPM incl. breaks",             "int",      "#kwpmall",     False),
+    ("wpm_std_dev", "Pace std dev (consistency)",  "int",      "#kwpmstddev",  False),
+    ("progress",    "Progress %",                   "int",      "#kprogress",   True),
+    ("page",        "Furthest page",                "text",     "#kpage",       True),
+    ("words",       "Words read",                   "int",      "#kwords",      True),
+    ("book_words",  "Words in book",                "int",      "#kbookwords",  False),
+    ("annotations", "Highlights / notes (sidecar)", "int",      "#kannots",     False),
+    ("clippings",   "Clippings count (log)",        "int",      "#kclippings",  False),
+    ("vocab_count", "Vocabulary lookups",           "int",      "#kvocab",      False),
+    ("origin",      "Book origin / type",           "text",     "#korigin",     False),
+    ("status",      "Read status",                  "text",     "#kreadstatus", True),
+    ("last_read",   "Last read",                    "datetime", "#klastread",   False),
 ]
 
 # convenience views

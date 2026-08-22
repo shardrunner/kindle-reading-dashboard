@@ -2,14 +2,11 @@
 """
 Kindle Reading Dashboard — Calibre plugin.
 
-Pulls the reading metadata a Kindle stores on-device (reading time, pace/WPM,
-percent progress, furthest page, words read, read/unread status) and writes it
-into Calibre custom columns. Also launches the standalone web dashboard.
-
-Data source is auto-detected: the connected USB Kindle's `documents/` folder
-(reading stats from the KRDS sidecars: AZW3 `.azw3f`/`.azw3r`, KFX `.yjf`/`.yjr`,
-MOBI `.mbs`/`.mbp1`), falling back to SSH
-(usbnet) which additionally pulls `cc.db` + `fmcache.db` for read-state.
+Pulls the reading metadata a Kindle stores on-device over SSH (reading time,
+pace/WPM, pace consistency std dev, percent progress, furthest page, words read,
+vocabulary lookups, clippings count, book origin, read status) and writes it into
+Calibre custom columns. Also syncs highlights to Calibre's annotations database
+and launches the web dashboard.
 """
 from calibre.customize import InterfaceActionBase
 
@@ -19,12 +16,12 @@ __copyright__ = "zevisvei"
 
 class KindleReadingPlugin(InterfaceActionBase):
     name = "Kindle Reading Dashboard"
-    description = ("Import Kindle on-device reading metadata (time, WPM, "
-                   "progress, furthest page, read-status) into custom columns, "
-                   "and launch the web dashboard.")
+    description = ("Import Kindle on-device reading metadata (time, pace, "
+                   "progress, vocab lookups, clippings, read status) into custom "
+                   "columns, sync highlights, and launch the web dashboard.")
     supported_platforms = ["windows", "osx", "linux"]
     author = "zevisvei"
-    version = (1, 0, 0)
+    version = (1, 1, 0)
     minimum_calibre_version = (5, 0, 0)
 
     # the InterfaceAction lives in ui.py

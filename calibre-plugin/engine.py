@@ -1,29 +1,33 @@
 #!/usr/bin/env python
 """
-Data layer: pull Kindle on-device reading metadata (USB or SSH), decode the
+Data layer: pull Kindle on-device reading metadata over SSH (usbnet), decode
 KRDS sidecars — AZW3 `.azw3f`/`.azw3r`, KFX `.yjf`/`.yjr`, MOBI `.mbs`/`.mbp1`
-(+ cc.db / fmcache.db over SSH) — and return a normalised per-book list ready
-to map onto Calibre books.
+(+ cc.db, fmcache.db, vocab.db, My Clippings.txt) — and return a normalised
+per-book list ready to map onto Calibre books.
 
-Self-contained: only the Python standard library + the bundled `krds` parser.
+Self-contained: only Python standard library + bundled parsers.
 SSH uses paramiko when importable, otherwise shells out to the system `ssh`.
 """
 import datetime
-import glob
 import json
 import logging
 import os
 import posixpath
-import shutil
 import sqlite3
 import subprocess
 import sys
 
-from calibre_plugins.kindle_reading import krds
+try:
+    from calibre_plugins.kindle_reading import krds
+    from calibre_plugins.kindle_reading.vocab import load_vocabulary
+    from calibre_plugins.kindle_reading.clippings import parse_clippings
+    from calibre_plugins.kindle_reading.timer_stats import compute_timer_stats
+except (ImportError, ModuleNotFoundError):
+    import krds
+    from vocab import load_vocabulary
+    from clippings import parse_clippings
+    from timer_stats import compute_timer_stats
 
-# krds logs "Unknown data structure ..." at ERROR for every field it does not
-# model — harmless, but a flood across a library. Mute it (CRITICAL + a
-# NullHandler, no propagation to the root/calibre handlers).
 _log = logging.getLogger("kindle_reading.krds")
 _log.setLevel(logging.CRITICAL)
 _log.addHandler(logging.NullHandler())
@@ -32,18 +36,17 @@ _log.propagate = False
 REMOTE_DOCS = "/mnt/us/documents"
 REMOTE_CCDB = "/var/local/cc.db"
 REMOTE_FMCACHE = "/mnt/us/system/fmcache/fmcache.db"
+REMOTE_VOCAB = "/mnt/us/system/vocabulary/vocab.db"
+REMOTE_CLIPPINGS = "/mnt/us/documents/My Clippings.txt"
 
 # KRDS sidecar extensions, by container format: AZW3, KFX, legacy MOBI.
-# METRICS_* hold timer.model / book.info.store, READER_* hold annotations,
-# font.prefs and apnx.key.
 METRICS_EXTS = (".azw3f", ".yjf", ".mbs")
 READER_EXTS = (".azw3r", ".yjr", ".mbp1")
 SIDECAR_EXTS = METRICS_EXTS + READER_EXTS
 
 
 def _no_window_kwargs():
-    """On Windows, keep subprocesses from popping a console window (and from
-    stealing focus / freezing the UI)."""
+    """On Windows, keep subprocesses from popping a console window."""
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
@@ -57,15 +60,12 @@ def _no_window_kwargs():
 
 
 # --------------------------------------------------------------------------- #
-#  KRDS decode + numeric stats  (ported from reader-dashboard/dashboard.py)
+#  KRDS decode
 # --------------------------------------------------------------------------- #
 def decode_sidecar(path):
     try:
         with open(path, "rb") as f:
             data = f.read()
-        # krds prints "Unknown data structure ..." to stdout for fields it does
-        # not model — across a whole library that is a flood of lines into the
-        # GUI log. Silence stdout for the duration of the parse.
         import contextlib
         import io as _io
         with contextlib.redirect_stdout(_io.StringIO()):
@@ -94,30 +94,6 @@ def _author(row):
     return row.get("p_credits_0_name_collation") or ""
 
 
-def _stats_from_timer(tm, bi):
-    out = {}
-    if not isinstance(tm, dict):
-        return out
-    tt = tm.get("totalTime") or 0
-    tw = tm.get("totalWords") or 0
-    tp = tm.get("totalPercent") or 0.0
-    mins = tt / 60000.0
-    out["minutes"] = round(mins, 1)
-    out["hours"] = round(mins / 60.0, 2)
-    out["words_read"] = tw
-    out["percent_read"] = round(tp * 100, 1)
-    out["wpm_overall"] = round(tw / mins) if mins else 0
-    ac = tm.get("averageCalculator") or {}
-    dists = ac.get("normalDistributions") or []
-    if dists and isinstance(dists[0], dict) and dists[0].get("count", 0) > 0:
-        out["wpm_reading"] = round(dists[0]["sum"] / dists[0]["count"])
-    else:
-        out["wpm_reading"] = out["wpm_overall"]
-    if isinstance(bi, dict):
-        out["book_words"] = bi.get("numberOfWords", 0)
-    return out
-
-
 # ---- page mapping (apnx oPNToPosition: index = printed page) -------------- #
 def _apnx(azw3r):
     return (azw3r or {}).get("apnx.key") or None
@@ -136,7 +112,7 @@ def _page_of(azw3r, position):
         return None
     arr = a["oPNToPosition"]
     lo, hi, ans = 0, len(arr) - 1, 0
-    while lo <= hi:                       # last index whose position <= target
+    while lo <= hi:
         mid = (lo + hi) // 2
         if arr[mid] <= position:
             ans = mid
@@ -158,17 +134,16 @@ def _furthest_position(azw3f):
     return None
 
 
-def _asin_from_info(azw3f):
-    bi = azw3f.get("book.info.store")
-    if isinstance(bi, dict):
-        for k in ("asin", "ASIN", "cdeKey", "cde_key"):
-            if bi.get(k):
-                return str(bi[k])
-    return None
+def _origin_label(origin_type):
+    if origin_type == 21:
+        return "Kindle Unlimited"
+    if origin_type == 0:
+        return "Purchased"
+    return "Sideloaded" if origin_type is None else "Type %s" % origin_type
 
 
 # --------------------------------------------------------------------------- #
-#  fmcache.db (modern read-state)  — SSH only (not on USB partition)
+#  fmcache.db (modern read-state)
 # --------------------------------------------------------------------------- #
 def load_fmcache(path):
     out = {"read_state": {}}
@@ -216,10 +191,6 @@ class SSH(object):
         import paramiko
         c = paramiko.SSHClient()
         c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        # IMPORTANT: only touch the ssh-agent / ~/.ssh keys when a key file is
-        # configured. On Windows, agent/Pageant enumeration can block for a long
-        # time and freeze Calibre's UI ("black screen"), so password-only logins
-        # must disable both. Mirrors the dashboard's legacy connect path.
         kw = {"username": self.user, "timeout": 15, "banner_timeout": 15,
               "auth_timeout": 15}
         if self.key:
@@ -251,7 +222,6 @@ class SSH(object):
             data = out.channel.makefile("rb").read()
             out.channel.recv_exit_status()
             return data
-        # binary ssh — never let it pop a console window or block forever
         try:
             p = subprocess.run(self._ssh_args() + [remote_cmd],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -280,11 +250,10 @@ class SSH(object):
 
 
 # --------------------------------------------------------------------------- #
-#  Sync into a local cache dir (mirrors reader-dashboard cache layout)
+#  Sync into a local cache dir over SSH
 # --------------------------------------------------------------------------- #
 def ssh_reachable(host, timeout=2.5):
-    """Fast TCP probe so we never fire a storm of ssh calls at an unreachable
-    usbnet IP (the cause of the console-window flood + UI freeze)."""
+    """Fast TCP probe to verify SSH port availability."""
     import socket
     try:
         s = socket.create_connection((host, 22), timeout=timeout)
@@ -297,17 +266,19 @@ def ssh_reachable(host, timeout=2.5):
 def sync_ssh(cache, cfg, progress=lambda *a: None):
     if not ssh_reachable(cfg["ssh_host"]):
         raise RuntimeError(
-            "SSH host %s:22 is not reachable. If the Kindle is plugged in as a "
-            "USB drive, use the USB source instead (usbnet/SSH needs the device "
-            "configured for network, not mass-storage)." % cfg["ssh_host"])
+            "SSH host %s:22 is not reachable. Ensure Kindle usbnet or Wi-Fi SSH "
+            "is running and reachable at %s." % (cfg["ssh_host"], cfg["ssh_host"]))
     docs = os.path.join(cache, "documents")
     os.makedirs(docs, exist_ok=True)
     ssh = SSH(cfg["ssh_host"], cfg["ssh_user"], cfg["ssh_password"], cfg["ssh_key"])
     try:
+        # 1. Content Catalog (cc.db)
         db = ssh.read_file(REMOTE_CCDB)
         if db:
             with open(os.path.join(cache, "cc.db"), "wb") as f:
                 f.write(db)
+
+        # 2. Fast-metrics cache (fmcache.db)
         try:
             fm = ssh.read_file(REMOTE_FMCACHE)
             if fm:
@@ -315,6 +286,26 @@ def sync_ssh(cache, cfg, progress=lambda *a: None):
                     f.write(fm)
         except Exception:  # noqa
             pass
+
+        # 3. Vocabulary Builder (vocab.db)
+        try:
+            vdb = ssh.read_file(REMOTE_VOCAB)
+            if vdb:
+                with open(os.path.join(cache, "vocab.db"), "wb") as f:
+                    f.write(vdb)
+        except Exception:  # noqa
+            pass
+
+        # 4. Universal Clippings (My Clippings.txt)
+        try:
+            clip = ssh.read_file(REMOTE_CLIPPINGS)
+            if clip:
+                with open(os.path.join(docs, "My Clippings.txt"), "wb") as f:
+                    f.write(clip)
+        except Exception:  # noqa
+            pass
+
+        # 5. Sidecars
         files = ssh.find_sidecars()
         for i, remote in enumerate(files, 1):
             rel = posixpath.relpath(remote, REMOTE_DOCS)
@@ -328,102 +319,8 @@ def sync_ssh(cache, cfg, progress=lambda *a: None):
         ssh.close()
 
 
-def sync_usb(documents, cache, progress=lambda *a: None):
-    docs = os.path.join(cache, "documents")
-    os.makedirs(docs, exist_ok=True)
-    srcs = []
-    for pat in ["**/*" + ext for ext in SIDECAR_EXTS]:
-        srcs += glob.glob(os.path.join(documents, pat), recursive=True)
-    for i, src in enumerate(srcs, 1):
-        rel = os.path.relpath(src, documents)
-        dst = os.path.join(docs, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-        progress(i, len(srcs))
-    # Some Kindles expose cc.db (and fmcache) on the USB partition. If present,
-    # grab them so we can build the richer cc.db view (titles + read-status)
-    # instead of the sidecar-only view.
-    root = os.path.dirname(os.path.normpath(documents))
-    for src, dst in ((os.path.join(root, "cc.db"),
-                      os.path.join(cache, "cc.db")),
-                     (os.path.join(root, "system", "fmcache", "fmcache.db"),
-                      os.path.join(cache, "fmcache.db"))):
-        try:
-            if os.path.isfile(src):
-                shutil.copy2(src, dst)
-        except Exception:  # noqa
-            pass
-    return len(srcs)
-
-
-def _scan_for_kindle_documents():
-    """Best-effort: find a connected Kindle's documents folder by scanning
-    ready drives. Windows uses GetDriveType so empty/optical drives are skipped
-    (avoids the 'no disk' freeze). A drive qualifies if it has a 'documents'
-    folder; one that also has cc.db / a system folder is preferred."""
-    candidates = []
-    if os.name == "nt":
-        try:
-            import ctypes
-            import string
-            k = ctypes.windll.kernel32
-            mask = k.GetLogicalDrives()
-            for i, letter in enumerate(string.ascii_uppercase):
-                if not (mask >> i) & 1:
-                    continue
-                root = letter + ":\\"
-                # 2=removable, 3=fixed; skip cdrom/network/no-media
-                if k.GetDriveTypeW(root) not in (2, 3):
-                    continue
-                candidates.append(root)
-        except Exception:  # noqa
-            candidates = []
-    else:
-        for base in ("/media", "/run/media", "/mnt", "/Volumes"):
-            if os.path.isdir(base):
-                for d in os.listdir(base):
-                    candidates.append(os.path.join(base, d))
-                    sub = os.path.join(base, d)
-                    if os.path.isdir(sub):
-                        for d2 in os.listdir(sub):
-                            candidates.append(os.path.join(sub, d2))
-    best = ""
-    for root in candidates:
-        try:
-            docs = os.path.join(root, "documents")
-            if not os.path.isdir(docs):
-                continue
-            # strong signal: a Kindle has cc.db or a system folder too
-            if (os.path.isfile(os.path.join(root, "cc.db"))
-                    or os.path.isdir(os.path.join(root, "system"))):
-                return docs
-            best = best or docs
-        except Exception:  # noqa
-            continue
-    return best
-
-
-def resolve_usb_documents(cfg):
-    """Worker-thread USB locate: explicit pref → Calibre device prefixes →
-    drive scan. Runs off the GUI thread so slow IO never freezes the UI."""
-    pref = cfg.get("usb_pref") or cfg.get("usb_documents") or ""
-    try:
-        if pref and os.path.isdir(pref):
-            return pref
-    except Exception:  # noqa
-        pass
-    for p in (cfg.get("dev_prefixes") or []):
-        try:
-            d = os.path.join(p, "documents")
-            if os.path.isdir(d):
-                return d
-        except Exception:  # noqa
-            continue
-    return _scan_for_kindle_documents()
-
-
 # --------------------------------------------------------------------------- #
-#  Build a normalised per-book list from a synced cache
+#  Build per-book records
 # --------------------------------------------------------------------------- #
 def _norm(s):
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
@@ -462,48 +359,64 @@ def _last_read(azw3f, cc_last_access=None):
             dt = _to_datetime(v["time"])
             if dt:
                 return dt
-    return _to_datetime(cc_last_access)   # cc.db p_lastAccess (epoch seconds)
+    return _to_datetime(cc_last_access)
 
 
-def _book_from_sidecars(azw3f, azw3r, title, author, asin, read_status,
+def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
+                        origin_type, vocab_list, clippings_list,
                         cc_last_access=None):
-    stats = _stats_from_timer(azw3f.get("timer.model"), azw3f.get("book.info.store"))
+    stats = compute_timer_stats(azw3f.get("timer.model"), azw3f.get("book.info.store"))
     pos = _furthest_position(azw3f)
     pg = _page_of(azw3r, pos)
     tot = _total_pages(azw3r)
     page_str = ("%d/%d" % (pg, tot)) if (pg is not None and tot) else (
         str(pg) if pg is not None else None)
     pct = stats.get("percent_read")
+    wpm_sd = stats.get("wpm_std_dev")
+
     return {
         "title": title,
         "author": author,
         "asin": asin,
+        "guid": guid,
         "norm_title": _norm(title),
         "hours": stats.get("hours"),
-        "minutes": int(round(stats["minutes"])) if stats.get("minutes") else None,
+        "minutes": int(round(stats["minutes"])) if stats.get("minutes") is not None else None,
         "wpm": stats.get("wpm_reading"),
         "wpm_overall": stats.get("wpm_overall"),
-        "progress": int(round(pct)) if pct else None,
+        "wpm_std_dev": int(round(wpm_sd)) if wpm_sd is not None else None,
+        "progress": int(round(pct)) if pct is not None else None,
         "page": page_str,
         "words": stats.get("words_read"),
         "book_words": stats.get("book_words") or None,
         "annotations": _annotations_count(azw3r),
+        "clippings": len(clippings_list) or None,
+        "vocab_count": len(vocab_list) or None,
+        "origin": _origin_label(origin_type),
         "status": read_status,
         "last_read": _last_read(azw3f, cc_last_access),
-        "has_data": bool(azw3f.get("timer.model") or azw3r),
+        "clippings_list": clippings_list,
+        "has_data": bool(azw3f.get("timer.model") or azw3r or clippings_list or vocab_list),
     }
 
 
 def build_from_ccdb(cache):
-    """SSH path: cc.db present → reliable title/author/asin + read-status."""
+    """Build normalized book records from cc.db + fmcache.db + vocab.db + My Clippings.txt."""
     db_path = os.path.join(cache, "cc.db")
+    if not os.path.exists(db_path):
+        raise RuntimeError("cc.db not found in cache. SSH sync may have failed to retrieve /var/local/cc.db.")
+
     fm = load_fmcache(os.path.join(cache, "fmcache.db"))
+    vocab_data = load_vocabulary(os.path.join(cache, "vocab.db"))
+    clippings_data = parse_clippings(os.path.join(cache, "documents", "My Clippings.txt"))
+
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
     cur = con.cursor()
     cols = [d[1] for d in cur.execute("PRAGMA table_info(Entries)")]
     rows = cur.execute("SELECT * FROM Entries WHERE p_type='Entry:Item'").fetchall()
     books = []
+
     for row in rows:
         r = {k: row[k] for k in cols}
         loc = r.get("p_location") or ""
@@ -518,7 +431,20 @@ def build_from_ccdb(cache):
                         azw3f = decode_sidecar(p)
                     elif f.endswith(READER_EXTS):
                         azw3r = decode_sidecar(p)
+
         cde = r.get("p_cdeKey")
+        guid = r.get("p_guid")
+        title = r.get("p_titles_0_nominal") or ""
+        norm_title = _norm(title)
+
+        # Match vocabulary lookups by ASIN, GUID, or normalized title
+        book_vocab = (vocab_data["by_book"].get(cde)
+                      or (vocab_data["by_book"].get(guid) if guid else [])
+                      or vocab_data["by_title"].get(norm_title, []))
+
+        # Match clippings by normalized title
+        book_clippings = clippings_data["by_title"].get(norm_title, [])
+
         fm_rs = fm["read_state"].get(cde)
         rstate = r.get("p_readState")
         if fm_rs == "READ" or rstate == 2:
@@ -529,60 +455,21 @@ def build_from_ccdb(cache):
             status = "reading"
         else:
             status = "unread"
+
         books.append(_book_from_sidecars(
             azw3f, azw3r,
-            r.get("p_titles_0_nominal") or "", _author(r),
-            cde, status, cc_last_access=r.get("p_lastAccess")))
+            title, _author(r),
+            cde, guid, status,
+            r.get("p_originType"),
+            book_vocab, book_clippings,
+            cc_last_access=r.get("p_lastAccess")))
+
     con.close()
     return books
 
 
-def build_from_usb(cache):
-    """USB path: no cc.db → walk sidecars, derive title from folder, asin from
-    book.info.store when present. No read-status (lives in fmcache, SSH-only)."""
-    docs = os.path.join(cache, "documents")
-    books = []
-    for dirpath, _dirs, files in os.walk(docs):
-        f3 = [f for f in files if f.endswith(METRICS_EXTS)]
-        if not f3:
-            continue
-        azw3f = decode_sidecar(os.path.join(dirpath, f3[0]))
-        r_files = [f for f in files if f.endswith(READER_EXTS)]
-        azw3r = decode_sidecar(os.path.join(dirpath, r_files[0])) if r_files else {}
-        # folder name: "<title> - <author>.sdr"
-        folder = os.path.basename(dirpath)
-        if folder.endswith(".sdr"):
-            folder = folder[:-4]
-        title, author = folder, ""
-        if " - " in folder:
-            title, author = folder.rsplit(" - ", 1)
-        books.append(_book_from_sidecars(
-            azw3f, azw3r, title, author, _asin_from_info(azw3f), None))
-    return books
-
-
-def _build(cache, used):
-    """Prefer the richer cc.db view (titles + read-status) when cc.db was
-    synced; otherwise fall back to the sidecar-only view."""
-    if os.path.exists(os.path.join(cache, "cc.db")):
-        return build_from_ccdb(cache), used
-    return build_from_usb(cache), used
-
-
-def collect(cache, cfg, source, progress=lambda *a: None):
-    """Sync + build. Returns (books, source_used). Never silently falls back to
-    SSH: SSH only runs when explicitly selected, so a disconnected device gives
-    a clear error instead of a hung/failed SSH attempt."""
-    if source == "ssh":
-        sync_ssh(cache, cfg, progress)
-        return _build(cache, "ssh")
-
-    # usb / auto: locate the Kindle's documents folder (off the GUI thread)
-    docs = resolve_usb_documents(cfg)
-    if not docs:
-        raise RuntimeError(
-            "No Kindle found. Connect the Kindle as a USB drive (or set its "
-            "documents folder in Configure). To pull data over the network "
-            "instead, set Source = ssh in Configure.")
-    sync_usb(docs, cache, progress)
-    return _build(cache, "usb")
+def collect(cache, cfg, progress=lambda *a: None):
+    """Sync via SSH + build normalized records. Returns (books, 'ssh')."""
+    sync_ssh(cache, cfg, progress)
+    books = build_from_ccdb(cache)
+    return books, "ssh"
