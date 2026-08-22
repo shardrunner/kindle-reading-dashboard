@@ -6,9 +6,19 @@ import subprocess
 import sys
 import tempfile
 
-from calibre.gui2 import error_dialog, get_icons, info_dialog
+from calibre.gui2 import error_dialog, info_dialog
 from calibre.gui2.actions import InterfaceAction
 from calibre.gui2.threaded_jobs import ThreadedJob
+
+try:
+    get_icons
+except NameError:
+    def get_icons(name, *args, **kwargs):
+        try:
+            from qt.core import QIcon
+            return QIcon()
+        except Exception:
+            return None
 
 try:
     from calibre_plugins.kindle_reading.config import prefs

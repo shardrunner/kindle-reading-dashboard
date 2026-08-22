@@ -307,3 +307,68 @@ def test_build_plugin_zip():
         assert "clippings.py" in names
         assert "timer_stats.py" in names
         assert "krds.py" in names
+        assert "images/reader.png" in names
+
+
+def test_ui_module_import_and_action_spec(monkeypatch):
+    import shutil
+    import subprocess
+    from unittest.mock import MagicMock
+
+    # 1. Pure Python mocked import test
+    mock_calibre = MagicMock()
+    mock_calibre.__path__ = []
+    mock_calibre_gui2 = MagicMock()
+    mock_calibre_gui2.__path__ = []
+    mock_calibre_gui2_actions = MagicMock()
+    mock_calibre_gui2_actions.InterfaceAction = type("InterfaceAction", (), {})
+    mock_calibre_gui2_threaded = MagicMock()
+    mock_calibre_utils = MagicMock()
+    mock_calibre_utils.__path__ = []
+    mock_calibre_utils_config = MagicMock()
+    mock_qt = MagicMock()
+    mock_qt.__path__ = []
+
+    # Specifically ensure get_icons is NOT in calibre.gui2
+    del mock_calibre_gui2.get_icons
+
+    monkeypatch.setitem(sys.modules, "calibre", mock_calibre)
+    monkeypatch.setitem(sys.modules, "calibre.gui2", mock_calibre_gui2)
+    monkeypatch.setitem(sys.modules, "calibre.gui2.actions", mock_calibre_gui2_actions)
+    monkeypatch.setitem(sys.modules, "calibre.gui2.threaded_jobs", mock_calibre_gui2_threaded)
+    monkeypatch.setitem(sys.modules, "calibre.utils", mock_calibre_utils)
+    monkeypatch.setitem(sys.modules, "calibre.utils.config", mock_calibre_utils_config)
+    monkeypatch.setitem(sys.modules, "qt", mock_qt)
+    monkeypatch.setitem(sys.modules, "qt.core", mock_qt)
+
+    # Reload or import ui
+    if "ui" in sys.modules:
+        del sys.modules["ui"]
+    import ui
+    assert hasattr(ui, "KindleReadingAction")
+    assert ui.KindleReadingAction.action_spec[0] == "Kindle Reading"
+
+    # 2. If calibre-debug is available on the system, run verification through real calibre
+    if shutil.which("calibre-debug"):
+        build.main()
+        zip_path = os.path.join(PLUGIN_DIR, "kindle_reading_dashboard.zip")
+        clean_env = dict(os.environ)
+        clean_env.pop("VIRTUAL_ENV", None)
+        clean_env.pop("PYTHONPATH", None)
+        clean_env.pop("PYTHONHOME", None)
+        clean_paths = [p for p in clean_env.get("PATH", "").split(":") if ".venv" not in p]
+        clean_env["PATH"] = ":".join(clean_paths)
+        cmd = [
+            "calibre-debug", "-c",
+            f"""
+import sys
+from calibre.gui2.actions import InterfaceAction
+sys.path.insert(0, '{zip_path}')
+import ui
+assert issubclass(ui.KindleReadingAction, InterfaceAction)
+assert ui.KindleReadingAction.action_spec[0] == 'Kindle Reading'
+print('Verified KindleReadingAction loaded successfully')
+"""
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, env=clean_env)
+        assert res.returncode == 0, f"calibre-debug failed: {res.stderr}\n{res.stdout}"
