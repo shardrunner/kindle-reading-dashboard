@@ -409,12 +409,12 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
 
     has_data = bool(
         azw3f.get("timer.model")
-        or azw3r
         or clippings_list
         or vocab_list
         or read_status in ("read", "reading")
         or (percent_finished is not None and percent_finished > 0)
         or (pct is not None and pct > 0)
+        or _annotations_count(azw3r)
     )
 
     return {

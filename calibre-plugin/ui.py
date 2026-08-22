@@ -216,8 +216,9 @@ class KindleReadingAction(InterfaceAction):
             return 0
         fmts = db.formats(bid)
         fmt = fmts[0].upper() if fmts else "EPUB"
+        import uuid, time
         seen = set()
-        annot_list = []
+        annots_tuples = []
         for c in clippings:
             text = (c.get("text") or "").strip()
             ctype = c.get("type") or "highlight"
@@ -233,17 +234,22 @@ class KindleReadingAction(InterfaceAction):
             seen.add(key)
 
             added_at = c.get("added_at") or ""
-            annot_list.append({
+            annot_obj = {
+                "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, f"kindle://{bid}/{loc}/{text}")),
                 "type": "highlight" if ctype != "note" else "note",
                 "highlighted_text": text if ctype != "note" else "",
                 "notes": text if ctype == "note" else "",
                 "timestamp": added_at,
                 "pos_type": "kindle_location",
                 "pos": loc,
-            })
+            }
+            annots_tuples.append((annot_obj, time.time()))
+
+        if not annots_tuples:
+            return 0
         try:
-            db.set_annotations_for_book(bid, fmt, "kindle", annot_list)
-            return len(annot_list)
+            db.set_annotations_for_book(bid, fmt, annots_tuples, "kindle")
+            return len(annots_tuples)
         except Exception as e:
             _dbg("_sync_annotations_for_book failed for bid %s: %r" % (bid, e))
             return 0
@@ -274,9 +280,11 @@ class KindleReadingAction(InterfaceAction):
                 if k in ("amazon", "mobi-asin") or k.startswith("amazon_"):
                     by_asin[str(v)] = bid
             t = db.field_for("title", bid) or ""
-            by_title.setdefault(_norm(t), bid)
+            nt = _norm(t)
+            if nt:
+                by_title.setdefault(nt, bid)
 
-        match_title = bool(prefs["match_by_title"])
+        match_title = bool(prefs.get("match_by_title", True))
         sync_annots = bool(prefs.get("sync_annotations", True))
 
         changes = {lookup: {} for lookup in colmap}
@@ -289,7 +297,7 @@ class KindleReadingAction(InterfaceAction):
                 bid = by_asin[str(b["asin"])]
             elif b.get("guid") and str(b["guid"]) in by_asin:
                 bid = by_asin[str(b["guid"])]
-            elif match_title and b.get("norm_title") in by_title:
+            elif match_title and b.get("norm_title") and b["norm_title"] in by_title:
                 bid = by_title[b["norm_title"]]
             if bid is None:
                 continue
@@ -299,6 +307,9 @@ class KindleReadingAction(InterfaceAction):
             for lookup, field in colmap.items():
                 val = b.get(field)
                 if val is not None:
+                    # Do not overwrite read status with 'unread' if book has no reading stats
+                    if field == "status" and val == "unread" and not (b.get("hours") or b.get("progress")):
+                        continue
                     changes[lookup][bid] = val
 
             if sync_annots and b.get("clippings_list"):
