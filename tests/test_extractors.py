@@ -83,6 +83,30 @@ def test_vocab_extraction():
             os.remove(db_path)
 
 
+def test_vocab_extraction_legacy_schema():
+    # Test older firmware schema (e.g. FW 5.11.2) where WORDS has no profileid column
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+        db_path = tf.name
+    try:
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER)")
+        cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        cur.execute("INSERT INTO WORDS VALUES ('en:ubiquitous', 'en:ubiquitous', 'ubiquitous', 'ubiquitous', 0, 1500000000000)")
+        cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:ubiquitous', 'B00TEST1', 'd1', '100', 'Smartphones are ubiquitous.', 1500000000000)")
+        con.commit()
+        con.close()
+
+        data = load_vocabulary(db_path)
+        assert data["stats"]["total_words"] == 1
+        assert data["stats"]["total_lookups"] == 1
+        assert data["words"][0]["word"] == "ubiquitous"
+        assert data["words"][0]["lookups"][0]["usage"] == "Smartphones are ubiquitous."
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
 def test_clippings_extraction():
     sample_clippings = """1984 (George Orwell)
 - Your Highlight on page 42 | location 530-532 | Added on Thursday, May 14, 2020 6:22:15 PM
@@ -133,7 +157,9 @@ def test_timer_stats():
                 {"count": 10, "sum": 2500.0, "sumOfSquares": 650000.0},
                 {"count": 10, "sum": 2700.0, "sumOfSquares": 750000.0}
             ],
-            "outliers": [50.0, 950.0]
+            "outliers": [[50.0, 950.0]],
+            "samples1": [250.0],
+            "samples2": [270.0],
         }
     }
     bi = {"numberOfWords": 30000}
@@ -141,11 +167,15 @@ def test_timer_stats():
     assert stats["minutes"] == 60.0
     assert stats["hours"] == 1.0
     assert stats["words_read"] == 15000
-    assert stats["wpm_reading"] == 260
-    assert "wpm_variance" in stats
-    assert "wpm_std_dev" in stats
+    assert stats["wpm_reading"] == 250
+    assert stats["wpm_variance"] == 2500.0
+    assert stats["wpm_std_dev"] == 50.0
+    assert len(stats["clusters"]) == 2
+    assert stats["clusters"][0]["label"] == "Reading"
+    assert stats["clusters"][0]["wpm"] == 250
     assert stats["outliers_count"] == 2
     assert stats["outliers"] == [50.0, 950.0]
+    assert stats["samples_recorded"] == 2
     assert stats["book_words"] == 30000
 
 

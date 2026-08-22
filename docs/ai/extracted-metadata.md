@@ -87,18 +87,20 @@ Each object in the `books` array contains:
 * `lastAccess` *(int | null)*: Last accessed epoch seconds from `cc.db`.
 
 ### Reading Timer Statistics (`stats` object from `timer.model` & `book.info.store`)
-* `minutes` *(float)*: Total reading time in minutes.
-* `hours` *(float)*: Total reading time in hours.
-* `words_read` *(int)*: Cumulative words read during timed reading.
-* `percent_read` *(float)*: Percentage read according to word count.
-* `wpm_overall` *(int)*: Overall words per minute including pause intervals.
-* `wpm_reading` *(int)*: Filtered reading speed across active normal distributions.
-* `wpm_variance` *(float)*: Variance of reading speed samples computed from `sumOfSquares`.
-* `wpm_std_dev` *(float)*: Standard deviation of reading speed (consistency metric).
-* `speed_samples` *(int)*: Number of speed samples captured in normal distributions.
-* `outliers_count` *(int)*: Count of outlier samples discarded by Kindle reader.
-* `outliers` *(float[])*: Speed values of discarded outliers (e.g., rapid page turning or long pauses).
-* `samples_recorded` *(int)*: Count of raw samples in `samples1` / `samples2`.
+* `minutes` *(float)*: Total reading time in minutes (`totalTime / 60000`).
+* `hours` *(float)*: Total reading time in hours (`minutes / 60`).
+* `words_read` *(int)*: Cumulative words read during timed reading (`totalWords`).
+* `percent_read` *(float)*: Percentage read according to word count (`totalPercent * 100`).
+* `wpm_overall` *(int)*: Overall words per minute including pause intervals (`words_read / minutes`).
+* `wpm_reading` *(int)*: Primary focused reading speed (Cluster 0 mean from `averageCalculator.normalDistributions[0]`).
+* `wpm_variance` *(float)*: Reading pace variance of the primary reading cluster.
+* `wpm_std_dev` *(float)*: Standard deviation of reading pace (consistency metric) of the primary reading cluster.
+* `speed_samples` *(int)*: Number of speed samples captured in the primary reading cluster.
+* `clusters` *(array)*: Gaussian Mixture Model breakdown for all detected activity modes:
+  * `[{ cluster: 0, label: "Reading", count: 1418, wpm: 246, std_dev: 39.6 }, { cluster: 1, label: "Skimming", count: 4683, wpm: 570, std_dev: 719.35 }, { cluster: 2, label: "Page Turning", count: 1221, wpm: 5213, std_dev: 3262.03 }]`.
+* `outliers_count` *(int)*: Count of discarded extreme samples (rapid skimming/page-turn events exceeding normal distributions).
+* `outliers` *(float[])*: Speed values of discarded outliers (e.g. `[16415.1, 17635.8]`).
+* `samples_recorded` *(int)*: Count of raw individual sample points in `samples1` and `samples2`.
 * `book_words` *(int)*: Total word count in the book from `book.info.store`.
 
 ### Annotations & Reader Configuration
