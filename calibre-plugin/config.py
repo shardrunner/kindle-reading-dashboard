@@ -36,11 +36,13 @@ prefs.defaults["field_col"] = dict(DEFAULT_COL)
 
 
 def field_on(key):
-    return bool(prefs["field_on"].get(key, DEFAULT_ON[key]))
+    fo = prefs.get("field_on") if isinstance(prefs.get("field_on"), dict) else DEFAULT_ON
+    return bool(fo.get(key, DEFAULT_ON.get(key, False)))
 
 
 def field_col(key):
-    return prefs["field_col"].get(key, DEFAULT_COL[key])
+    fc = prefs.get("field_col") if isinstance(prefs.get("field_col"), dict) else DEFAULT_COL
+    return fc.get(key, DEFAULT_COL.get(key, ""))
 
 
 def enabled_columns():
