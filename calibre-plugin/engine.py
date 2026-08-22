@@ -395,8 +395,8 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         raw_pct = stats.get("percent_read")
         pct = min(100.0, raw_pct) if raw_pct is not None else None
 
-    # If progress >= 95.0, status is read
-    if pct is not None and pct >= 95.0:
+    # If progress >= 93.0, status is read
+    if pct is not None and pct >= 93.0:
         read_status = "read"
 
     if read_status == "read" and (pct is None or pct == 0):
@@ -491,7 +491,7 @@ def build_from_ccdb(cache):
         fm_rs = fm["read_state"].get(cde)
         rstate = r.get("p_readState")
         pct_finished = r.get("p_percentFinished")
-        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 95.0):
+        if fm_rs == "READ" or rstate == 2 or (pct_finished is not None and pct_finished >= 93.0):
             status = "read"
         elif fm_rs == "UNREAD":
             status = "unread"
