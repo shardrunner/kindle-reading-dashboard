@@ -781,8 +781,6 @@ def build():
 
         b_copy = dict(b)
         b_copy["on_device"] = False
-        if str(b_copy.get("uuid", "")).startswith("synthetic-"):
-            b_copy["isArchived"] = None
 
         if nt:
             new_clips = clippings_data["by_title"].get(nt, [])
