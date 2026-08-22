@@ -338,9 +338,17 @@ def _annotations_count(azw3r):
 
 
 def _to_datetime(t):
-    """KRDS/epoch timestamp -> aware datetime (best-effort). Accepts s or ms."""
+    """KRDS/epoch timestamp -> aware datetime (best-effort). Accepts ISO string, s or ms."""
     if not t:
         return None
+    if isinstance(t, datetime.datetime):
+        return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+    if isinstance(t, str):
+        try:
+            dt = datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+        except Exception:
+            pass
     try:
         t = float(t)
         if t > 1e12:        # milliseconds
@@ -375,11 +383,27 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
     page_str = ("%d/%d" % (pg, tot)) if (pg is not None and tot) else (
         str(pg) if pg is not None else None)
 
-    # Progress: prefer cc.db p_percentFinished (the true current position %),
-    # falling back to timer.model percent_read
-    pct = percent_finished if percent_finished is not None else stats.get("percent_read")
+    # Progress determination:
+    # 1. Prefer cc.db p_percentFinished (the true current position %, 0-100)
+    # 2. Fall back to page fraction from APNX / page map (pg / tot * 100)
+    # 3. Fall back to timer.model percent_read (capped at 100%)
+    if percent_finished is not None:
+        pct = percent_finished
+    elif pg is not None and tot:
+        pct = (pg / float(tot)) * 100.0
+    else:
+        raw_pct = stats.get("percent_read")
+        pct = min(100.0, raw_pct) if raw_pct is not None else None
+
+    # If progress >= 95.0, status is read
+    if pct is not None and pct >= 95.0:
+        read_status = "read"
+
     if read_status == "read" and (pct is None or pct == 0):
         pct = 100.0
+
+    if pct is not None:
+        pct = min(100.0, max(0.0, pct))
 
     wpm_sd = stats.get("wpm_std_dev")
 
@@ -390,6 +414,7 @@ def _book_from_sidecars(azw3f, azw3r, title, author, asin, guid, read_status,
         or vocab_list
         or read_status in ("read", "reading")
         or (percent_finished is not None and percent_finished > 0)
+        or (pct is not None and pct > 0)
     )
 
     return {
