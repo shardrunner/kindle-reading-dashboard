@@ -56,6 +56,35 @@ function timelineBlock(b){
   return `<section class="block"><h2>Reading timeline</h2><ul class="timeline">${items}</ul></section>`;
 }
 
+function deviceSessionsBlock(b){
+  const ds = b.device_sessions||[];
+  if(!ds.length) return '';
+  const rows = ds.map((x,i)=>`<li><span>Session ${i+1}${x.complete?' ✓':''}</span>
+     <span class="num">${x.minutes!=null?fmtMinutes(x.minutes):'—'} · loc ${esc(x.startLoc)}→${esc(x.endLoc)} · ${fmtDate(x.start)}</span></li>`).join('');
+  return `<section class="block"><h2>Reading sessions (device · fmcache)</h2>
+    <ul class="timeline">${rows}</ul>
+    <div class="sub" style="margin-top:8px">Local metrics queue — recent sessions only, not full history.</div></section>`;
+}
+
+function telemetryBlock(b){
+  const tel = b.telemetry || {}, opens = tel.open_events || [], closes = tel.close_events || [], comps = tel.completion_events || [];
+  if(!opens.length && !closes.length && !comps.length) return '';
+  let items = '';
+  comps.forEach(c => items += `<li><span>🎉 Finished book (end actions)</span><span class="num">${fmtDate(c.time)}</span></li>`);
+  closes.forEach(c => items += `<li><span>📕 Closed book</span><span class="num">${c.duration_ms ? fmtMinutes(c.duration_ms/60000) : ''} · pos ${esc(c.position||'—')} · ${fmtDate(c.time)}</span></li>`);
+  opens.forEach(o => items += `<li><span>📖 Opened book</span><span class="num">pos ${esc(o.position||'—')} · ${fmtDate(o.time)}</span></li>`);
+  return `<section class="block"><h2>App Telemetry Events (fmcache)</h2><ul class="timeline">${items}</ul></section>`;
+}
+
+function readStateBlock(b){
+  if(!b.fm_read_state) return '';
+  return `<section class="block"><h2>Read status (new app)</h2><dl class="kv">
+    <dt>read_state</dt><dd>${esc(b.fm_read_state)} ${b.fm_read_state==='READ'?'(marked manually)':''}</dd>
+    <dt>Source</dt><dd>fmcache · mar_content_readstate_update_success</dd>
+    <dt>cc.db p_readState</dt><dd>${b.readState==null?'null':b.readState} (legacy system — not updated by the new mark)</dd>
+  </dl></section>`;
+}
+
 function annotAndClippingsBlock(b){
   const annots = b.annotations || [], clips = b.clippings || [];
   if(!annots.length && !clips.length) return '';
@@ -155,14 +184,19 @@ function endActionsBlock(b){
   </dl></section>`;
 }
 
-function telemetryBlock(b){
-  const tel = b.telemetry || {}, opens = tel.open_events || [], closes = tel.close_events || [], comps = tel.completion_events || [];
-  if(!opens.length && !closes.length && !comps.length) return '';
-  let items = '';
-  comps.forEach(c => items += `<li><span>🎉 Finished book (end actions)</span><span class="num">${fmtDate(c.time)}</span></li>`);
-  closes.forEach(c => items += `<li><span>📕 Closed book</span><span class="num">${c.duration_ms ? fmtMinutes(c.duration_ms/60000) : ''} · pos ${esc(c.position||'—')} · ${fmtDate(c.time)}</span></li>`);
-  opens.forEach(o => items += `<li><span>📖 Opened book</span><span class="num">pos ${esc(o.position||'—')} · ${fmtDate(o.time)}</span></li>`);
-  return `<section class="block"><h2>App Telemetry Events (fmcache)</h2><ul class="timeline">${items}</ul></section>`;
+function fontBlock(r){
+  const fp = r['font.prefs'] || (r['reader.state.preferences']||{}).fontPreferences;
+  if(!fp) return '';
+  return `<section class="block"><h2>Display settings</h2><dl class="kv">${kvRows(fp,{
+    typeface:'Typeface', size:'Size', lineSp:'Line spacing', align:'Alignment', bold:'Bold',
+    insetTop:'Margin top', insetBottom:'Margin bottom', insetLeft:'Margin left', insetRight:'Margin right',
+    readingPresetSelected:'Preset'
+  })}</dl></section>`;
+}
+
+function rawDump(label,obj){
+  if(!obj || !Object.keys(obj).length) return '';
+  return `<details><summary>${label} — raw JSON</summary><pre class="raw">${esc(JSON.stringify(obj,null,2))}</pre></details>`;
 }
 
 function render(b){
