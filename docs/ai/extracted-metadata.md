@@ -79,8 +79,8 @@ Each object in the `books` array contains:
 * `mimeType` *(string | null)*: MIME type (e.g. `application/x-mobipocket-ebook`).
 * `thumbnail` *(string | null)*: Relative path to cover thumbnail image (e.g. `thumbnails/thumbnail_B00..._EBOK_portrait.jpg`).
 * `location` *(string | null)*: Content path on device (e.g. `/mnt/us/documents/...`).
-* `isArchived` *(int | null)*: Archive state (`p_isArchived`).
-* `on_device` *(bool)*: `true` if book is currently on Kindle device, `false` if archived / deleted from device.
+* `isArchived` *(int | null)*: Amazon Cloud archive flag (`p_isArchived` from `cc.db`). `1` = Cloud archived item (stored in Amazon Cloud / no local flash file path), `0` = downloaded / local flash content, `null` = synthetic item / not present in `cc.db`.
+* `on_device` *(bool)*: Physical device presence (`true` if book is currently on Kindle device in `cc.db`, `false` if deleted from device and preserved only in cumulative `archive.json` or synthesized from `vocab.db` / `My Clippings.txt`).
 * `series` *(object | null)*: `{ label, name, seriesId }`.
 
 ### Reading Status & Reading State

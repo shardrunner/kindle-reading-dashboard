@@ -290,10 +290,12 @@ def test_dashboard_build_persistent_archive_retention(monkeypatch):
 
         b1 = books_by_title["Book One"]
         assert b1["on_device"] is True
+        assert b1["isArchived"] == 0
         assert b1["cdeKey"] == "B00BOOK1"
 
         b2 = books_by_title["Book Two"]
         assert b2["on_device"] is False  # Marked as deleted from device
+        assert b2["isArchived"] == 0      # Retained cc.db p_isArchived status
         assert b2["cdeKey"] == "B00BOOK2"
         assert b2["author"] == "Author Two"
         assert len(b2["clippings"]) == 1
@@ -301,6 +303,120 @@ def test_dashboard_build_persistent_archive_retention(monkeypatch):
 
         b3 = books_by_title["Book Three"]
         assert b3["on_device"] is False
+        assert b3["isArchived"] is None  # Synthetic book not from Amazon cc.db
         assert b3["author"] == "Author Three"
         assert len(b3["clippings"]) == 1
+
+
+def test_dashboard_is_archived_vs_on_device_schema(monkeypatch):
+    """Test clear distinction between Amazon Cloud archive state (isArchived) and physical Kindle presence (on_device)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rd_dir = os.path.join(repo_root, "reader-dashboard")
+        if rd_dir not in sys.path:
+            sys.path.insert(0, rd_dir)
+        import dashboard
+
+        web_dir = os.path.join(tmpdir, "web")
+        db_path = os.path.join(tmpdir, "cc.db")
+        clippings_path = os.path.join(tmpdir, "My Clippings.txt")
+        vocab_path = os.path.join(tmpdir, "vocab.db")
+        fmcache_path = os.path.join(tmpdir, "fmcache.db")
+
+        monkeypatch.setattr(dashboard, "CACHE", tmpdir)
+        monkeypatch.setattr(dashboard, "DB_PATH", db_path)
+        monkeypatch.setattr(dashboard, "FMCACHE_PATH", fmcache_path)
+        monkeypatch.setattr(dashboard, "VOCAB_PATH", vocab_path)
+        monkeypatch.setattr(dashboard, "CLIPPINGS_PATH", clippings_path)
+        monkeypatch.setattr(dashboard, "THUMBNAILS_CACHE", os.path.join(tmpdir, "thumbnails"))
+        monkeypatch.setattr(dashboard, "WEB", web_dir)
+
+        # 1. cc.db with:
+        # - Local downloaded item (p_isArchived = 0)
+        # - Amazon Cloud archived item (p_isArchived = 1)
+        con = sqlite3.connect(db_path)
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE Entries (
+            p_uuid TEXT PRIMARY KEY,
+            p_type TEXT,
+            p_location TEXT,
+            p_lastAccess INTEGER,
+            p_modificationTime INTEGER,
+            p_publicationDate TEXT,
+            p_originType INTEGER,
+            p_isDRMProtected INTEGER,
+            p_diskUsage INTEGER,
+            p_contentSize INTEGER,
+            p_contentIndexedState INTEGER,
+            p_watermark TEXT,
+            p_guid TEXT,
+            p_mimeType TEXT,
+            p_titles_0_nominal TEXT,
+            p_credits_0_name_collation TEXT,
+            j_credits TEXT,
+            p_cdeKey TEXT,
+            p_cdeType TEXT,
+            p_publisher TEXT,
+            p_languages_0 TEXT,
+            p_percentFinished REAL,
+            p_readState INTEGER,
+            p_isArchived INTEGER
+        )""")
+        cur.execute("CREATE TABLE Series (d_seriesId TEXT, d_itemCdeKey TEXT, d_itemPosition REAL, d_itemPositionLabel TEXT, d_itemType TEXT)")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-local', 'Entry:Item', '/mnt/us/documents/Local.azw3',
+            1600000000, 1599000000, '2020-01-01', 0, 0, 1024000, 1000000, 1,
+            'w1', 'guid-local', 'application/x-mobipocket-ebook',
+            'Local Book', 'Author Local', '[{"name":{"display":"Author Local"}}]',
+            'B00LOCAL', 'EBOK', 'Pub1', 'en', 100.0, 2, 0
+        )""")
+        cur.execute("""
+        INSERT INTO Entries VALUES (
+            'uuid-cloud', 'Entry:Item', NULL,
+            1600005000, 1599005000, '2020-01-01', 0, 0, NULL, NULL, 0,
+            'w2', 'guid-cloud', 'application/x-mobipocket-ebook',
+            'Cloud Book', 'Author Cloud', '[{"name":{"display":"Author Cloud"}}]',
+            'B00CLOUD', 'EBOK', 'Pub2', 'en', NULL, 0, 1
+        )""")
+        con.commit()
+        con.close()
+
+        # 2. vocab.db with an entry for a synthetic book not in cc.db
+        v_con = sqlite3.connect(vocab_path)
+        v_cur = v_con.cursor()
+        v_cur.execute("CREATE TABLE WORDS (id TEXT, word_key TEXT, word TEXT, stem TEXT, category INTEGER, timestamp INTEGER, profileid TEXT)")
+        v_cur.execute("CREATE TABLE LOOKUPS (id TEXT, word_key TEXT, book_key TEXT, dict_key TEXT, pos TEXT, usage TEXT, timestamp INTEGER)")
+        v_cur.execute("CREATE TABLE BOOK_INFO (id TEXT, asin TEXT, guid TEXT, lang TEXT, title TEXT, authors TEXT)")
+        v_cur.execute("CREATE TABLE DICTS (id TEXT, asin TEXT, langin TEXT, langout TEXT)")
+        v_cur.execute("INSERT INTO WORDS VALUES ('en:test', 'en:test', 'test', 'test', 0, 1600000000000, 'default')")
+        v_cur.execute("INSERT INTO BOOK_INFO VALUES ('B00SYNTH', 'B00SYNTH', 'guid-synth', 'en', 'Synthetic Vocab Book', 'Synthetic Author')")
+        v_cur.execute("INSERT INTO LOOKUPS VALUES ('l1', 'en:test', 'B00SYNTH', 'd1', '100', 'Usage sentence.', 1600000000000)")
+        v_con.commit()
+        v_con.close()
+
+        dashboard.build()
+
+        with open(os.path.join(web_dir, "library.json"), "r", encoding="utf-8") as f:
+            d = json.load(f)
+
+        assert d["totals"]["books"] == 3
+        assert d["totals"]["on_device_books"] == 2
+        assert d["totals"]["archived_books"] == 1
+
+        books_by_title = {b["title"]: b for b in d["books"]}
+
+        local_book = books_by_title["Local Book"]
+        assert local_book["on_device"] is True
+        assert local_book["isArchived"] == 0
+
+        cloud_book = books_by_title["Cloud Book"]
+        assert cloud_book["on_device"] is True
+        assert cloud_book["isArchived"] == 1
+
+        synth_book = books_by_title["Synthetic Vocab Book"]
+        assert synth_book["on_device"] is False
+        assert synth_book["isArchived"] is None
+
 
